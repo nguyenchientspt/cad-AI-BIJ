@@ -73,7 +73,7 @@ marks.forEach((k,j)=>{const body=content.slice(k.end,j+1<marks.length?marks[j+1]
 else d.append(renderMd(content));
 if(files&&files.length){const box=document.createElement('div');box.className='saved-files';box.style.display='grid';box.style.gap='4px';box.style.marginTop='8px';const attUrl=f=>(f.storage==='dropbox'?'/api/dropbox/files/':'/api/attachments/')+encodeURIComponent(f.id);const th=document.createElement('div');th.className='thumbs';let hasTh=false;for(const file of files){if(/^image\//.test(file.mime_type||'')){const im=document.createElement('img');im.src=attUrl(file);im.alt=file.name;im.title='Bấm để xem: '+file.name;im.loading='lazy';im.className='zoomable';im.onerror=()=>{im.remove();if(!th.querySelector('img'))th.remove()};th.append(im);hasTh=true}}if(hasTh)box.append(th);for(const file of files){const link=document.createElement('a');link.href=attUrl(file);link.textContent='📎 '+file.name+' · '+Math.max(1,Math.ceil(Number(file.size||0)/1024)).toLocaleString('vi-VN')+' KB';link.download=file.name;link.rel='noopener';link.style.color='var(--accent,#8ab4ff)';box.append(link)}d.append(box)}
 const t=document.createElement('div');t.className='date';t.textContent=fmt(stamp)+(note?' · '+note:'');d.append(t);$('messages').append(d);$('messages').scrollTop=$('messages').scrollHeight;return d}
-function renderMessages(rows){$('messages').innerHTML='';localMessages=[];if(!rows.length){$('messages').innerHTML='<div class="empty">Hãy nhập yêu cầu AutoLISP để bắt đầu.</div>';return}for(const m of rows){bubble(m.role,m.content,m.created_at,'',[],m.attachments||[],m.images||[]);localMessages.push({role:m.role,content:m.content})}}
+function renderMessages(rows){$('messages').innerHTML='';localMessages=[];if(window.CAD_LISP_FILES)window.CAD_LISP_FILES.clear();window.CAD_CODE_NAME='';if(!rows.length){$('messages').innerHTML='<div class="empty">Hãy nhập yêu cầu AutoLISP để bắt đầu.</div>';return}for(const m of rows){bubble(m.role,m.content,m.created_at,'',[],m.attachments||[],m.images||[]);localMessages.push({role:m.role,content:m.content})}}
 function getPins(){try{return JSON.parse(localStorage.getItem('pins')||'[]')}catch{return[]}}
 function setPins(a){try{localStorage.setItem('pins',JSON.stringify(a))}catch{}}
 let menuEl=null;function closeMenu(){if(menuEl){menuEl.remove();menuEl=null}}document.addEventListener('click',closeMenu);window.addEventListener('blur',closeMenu);
@@ -83,7 +83,7 @@ const setOpen=(id,v)=>{const o=openMap();o[id]=v;lsSet('foldersOpen',JSON.string
 function showMenu(btn,items,at){closeMenu();const m=document.createElement('div');m.className='menu';
 for(const it of items){if(it==='-'){m.append(document.createElement('hr'));continue}const b=document.createElement('button');b.textContent=it.label;b.title=it.label;if(it.danger)b.className='danger';b.onclick=async e=>{e.stopPropagation();closeMenu();try{await it.fn()}catch(err){toast(err.message)}};m.append(b)}
 document.body.append(m);const r=at||btn.getBoundingClientRect();m.style.left=Math.max(8,Math.min(r.left,innerWidth-m.offsetWidth-8))+'px';m.style.top=Math.max(8,Math.min(r.bottom+4,innerHeight-m.offsetHeight-8))+'px';menuEl=m}
-function resetPaneIf(ids){if(ids.includes(currentId)){currentId=null;localMessages=[];$('messages').innerHTML='<div class="empty">Chọn cuộc trò chuyện hoặc bắt đầu một yêu cầu AutoLISP mới.</div>'}}
+function resetPaneIf(ids){if(ids.includes(currentId)){currentId=null;localMessages=[];if(window.CAD_LISP_FILES)window.CAD_LISP_FILES.clear();window.CAD_CODE_NAME='';$('messages').innerHTML='<div class="empty">Chọn cuộc trò chuyện hoặc bắt đầu một yêu cầu AutoLISP mới.</div>'}}
 async function moveChat(cid,fid){await api('/api/history/'+cid,{method:'PATCH',body:JSON.stringify({folder_id:fid||null})});if(fid)setOpen(fid,true);await loadHistory()}
 function openMenu(btn,c,pinned){const items=[
 {label:pinned?'Bỏ ghim':'Ghim',fn:async()=>{const pins=getPins().filter(x=>x!==c.id);if(!pinned)pins.unshift(c.id);setPins(pins);await loadHistory()}},
@@ -131,11 +131,46 @@ setCodeFromReply(d.reply);$('modelStatus').textContent=meta;if(d.truncated)toast
 }catch(e){if(timer)clearInterval(timer);if(pend)pend.remove();if(userEl)userEl.remove();if(restore){if(!$('prompt').value)$('prompt').value=restore.typed;ATT=restore.att;renderAtts()}toast(e.message)}finally{$('send').disabled=false;$('send').textContent='Gửi ↑'}};
 $('prompt').addEventListener('keydown',e=>{const isEnter=e.key==='Enter'||e.code==='Enter'||e.code==='NumpadEnter'||e.keyCode===13;if(isEnter&&!e.shiftKey&&!e.isComposing){e.preventDefault();e.stopPropagation();$('send').click()}},true);
 $('copy').onclick=async()=>{await copyText($('code').value);toast('Đã sao chép code')};
-$('download').onclick=()=>{if(!parenStatus()&&!confirm('Code đang lệch ngoặc, AutoCAD sẽ báo lỗi khi nạp. Vẫn tải?'))return;const blob=new Blob([$('code').value],{type:'text/plain;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='CAD_AI_output.lsp';a.click();URL.revokeObjectURL(a.href)};
+$('download').onclick=()=>{if(!parenStatus()&&!confirm('Code đang lệch ngoặc, AutoCAD sẽ báo lỗi khi nạp. Vẫn tải?'))return;const blob=new Blob([$('code').value],{type:'text/plain;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=window.CAD_CODE_NAME||'CAD_AI_output.lsp';a.click();URL.revokeObjectURL(a.href)};
 function updateChars(){$('chars').textContent=$('code').value.length.toLocaleString('vi-VN')+' ký tự';parenStatus();updateGutter()}$('code').oninput=updateChars;function extractLisp(text){const re=/```[a-zA-Z]*[ \t]*\r?\n([\s\S]*?)```/g;let m,best='';while((m=re.exec(text))){if(m[1].length>best.length)best=m[1]}if(best)return best.trim()+'\n';const t=text.trim();return(t.startsWith('(')||t.startsWith(';'))?t+'\n':''}
 function checkParens(code){let depth=0,i=0,n=code.length,inStr=false,minDepth=0;while(i<n){const c=code[i];if(inStr){if(c==='\\')i++;else if(c==='"')inStr=false}else if(c===';'){if(code[i+1]==='|'){const e=code.indexOf('|;',i+2);i=e<0?n:e+1}else{while(i<n&&code[i]!=='\n')i++}}else if(c==='"')inStr=true;else if(c==='(')depth++;else if(c===')'){depth--;if(depth<minDepth)minDepth=depth}i++}return{depth,extraClose:-minDepth,unclosedString:inStr}}
 function parenStatus(){const r=checkParens($('code').value);const el=$('parens');if(r.unclosedString){el.textContent='⚠ Chuỗi "..." chưa đóng';el.style.color='#ffb86b';return false}if(r.extraClose>0){el.textContent='⚠ Thừa dấu ")"';el.style.color='#ffb86b';return false}if(r.depth>0){el.textContent='⚠ Thiếu '+r.depth+' dấu ")"';el.style.color='#ffb86b';return false}el.textContent='✓ Ngoặc cân bằng';el.style.color='#65d6a2';return true}
-function setCodeFromReply(reply){const code=extractLisp(reply);if(!code){if(window.CAD_MODE==='code')toast('Phản hồi không có khối code; xem khung chat.');return}$('code').value=code;updateChars();if(mq.matches&&document.body.dataset.tab!=='code')$('tabCode').classList.add('dot')}
+// v3.5.0: tu ghep doan sua (cac ham defun) vao file LISP day du — khong ton them token
+// Tach cac bieu thuc cap cao nhat (top-level) cua code LISP, bo qua chuoi va chu thich.
+function lispForms(code){const out=[];let i=0,n=code.length,depth=0,start=-1,inStr=false;
+while(i<n){const c=code[i];
+if(inStr){if(c==='\\')i++;else if(c==='"')inStr=false}
+else if(c===';'){if(code[i+1]==='|'){const e=code.indexOf('|;',i+2);i=e<0?n:e+1}else{while(i<n&&code[i]!=='\n')i++;continue}}
+else if(c==='"')inStr=true;
+else if(c==='('){if(depth===0)start=i;depth++}
+else if(c===')'){depth--;if(depth===0&&start>=0){out.push({s:start,e:i+1,text:code.slice(start,i+1)});start=-1}if(depth<0)depth=0}
+i++}
+return out}
+function defunName(form){const m=/^\(\s*defun(?:-q)?\s+([^\s()";]+)/i.exec(form);return m?m[1].toLowerCase():null}
+function defunMap(code){const map=new Map();for(const f of lispForms(code)){const nm=defunName(f.text);if(nm)map.set(nm,f)}return map}
+function lispFilesFromText(content){const out=[];const re=/(?:^|\n\n?)\[Nội dung file ([^\n\]]*)\]\n([\s\S]*?)(?=(?:\n\n?\[Nội dung file [^\n\]]*\]\n)|$)/g;let m;while((m=re.exec(content||''))){if(/\.(lsp|mnl)$/i.test(m[1]))out.push({name:m[1],text:m[2]})}return out}
+window.CAD_LISP_FILES=window.CAD_LISP_FILES||new Map();
+function lispCandidates(){const list=[];const seen=new Set();const add=(name,text,pri)=>{if(!text||!text.trim())return;list.push({name,text,pri})};
+try{for(const m of (typeof localMessages!=='undefined'?localMessages:[]))if(m.role==='user')for(const f of lispFilesFromText(m.content))add(f.name,f.text,1)}catch{}
+for(const [name,text] of window.CAD_LISP_FILES)add(name,text,2);
+try{for(const a of (typeof ATT!=='undefined'?ATT:[]))if(a.kind==='text'&&a.isLisp)add(a.name,a.text,3)}catch{}
+const cur=$('code').value;if(cur&&!/^;; Vùng code AutoLISP/.test(cur.trim()))add(window.CAD_CODE_NAME||'CAD_AI_output.lsp',cur,4);
+return list}
+// Tra ve {code,name,mode,replaced,added} hoac null neu khong ghep duoc (thi dung code moi nguyen ban)
+function mergeLispPatch(patch){const pDefs=defunMap(patch);if(!pDefs.size)return null;let best=null;
+for(const c of lispCandidates()){const bDefs=defunMap(c.text);let hit=0;for(const k of pDefs.keys())if(bDefs.has(k))hit++;if(!hit)continue;const score=hit*10+c.pri;if(!best||score>best.score)best={...c,bDefs,hit,score}}
+if(!best)return null;
+// Neu doan tra ve gan nhu la ca file thi thay toan bo
+if(best.bDefs.size&&best.hit>=Math.max(2,Math.ceil(best.bDefs.size*.8))&&patch.length>=best.text.length*.6)return{code:patch.trim()+'\n',name:best.name,mode:'full',replaced:[],added:[]};
+let code=best.text;const replaced=[],added=[];const edits=[];
+for(const [k,f] of pDefs){const old=best.bDefs.get(k);if(old)edits.push({s:old.s,e:old.e,text:f.text,k})}
+edits.sort((a,b)=>b.s-a.s);for(const ed of edits){code=code.slice(0,ed.s)+ed.text+code.slice(ed.e);replaced.push(ed.k)}
+const addTexts=[];for(const [k,f] of pDefs)if(!best.bDefs.has(k)){addTexts.push(f.text);added.push(k)}
+if(addTexts.length)code=code.replace(/\s*$/,'')+'\n\n;; --- Hàm mới thêm (CAD AI) ---\n'+addTexts.join('\n\n')+'\n';
+return{code,name:best.name,mode:'patch',replaced,added}}
+function allLispBlocks(text){const re=/```(?:lisp|autolisp|lsp)?[ \t]*\r?\n([\s\S]*?)```/gi;const out=[];let m;while((m=re.exec(text||'')))if(/\(\s*defun/i.test(m[1]))out.push(m[1].trim());return out.join('\n\n')}
+function setCodeFromReply(reply){const code=extractLisp(reply);if(!code){if(window.CAD_MODE==='code')toast('Phản hồi không có khối code; xem khung chat.');return}let mg=null;try{mg=mergeLispPatch(allLispBlocks(reply)||code)}catch(e){mg=null}
+if(mg){$('code').value=mg.code;window.CAD_CODE_NAME=mg.name;window.CAD_LISP_FILES.set(mg.name,mg.code);toast(mg.mode==='full'?('Đã cập nhật toàn bộ file '+mg.name+'. Bấm Tải .LSP để lấy file.'):('✅ Đã ghép vào '+mg.name+': thay '+mg.replaced.length+' hàm'+(mg.added.length?', thêm '+mg.added.length+' hàm mới':'')+'. Bấm Tải .LSP để lấy file hoàn chỉnh.'))}else{$('code').value=code}updateChars();if(mq.matches&&document.body.dataset.tab!=='code')$('tabCode').classList.add('dot')}
 updateChars();
 $('dateLabel').textContent=new Intl.DateTimeFormat('vi-VN',{dateStyle:'full',timeZone:'Asia/Ho_Chi_Minh'}).format(new Date());
 let PROV=[];
@@ -192,7 +227,7 @@ const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 function inl(s){s=esc(s);const cs=[];s=s.replace(/`([^`\n]+)`/g,(m,c)=>{cs.push(c);return '\u0001'+(cs.length-1)+'\u0001'});s=s.replace(/\*\*(.+?)\*\*/g,'<b>$1</b>');return s.replace(/\u0001(\d+)\u0001/g,(m,i)=>'<code>'+cs[i]+'</code>')}
 const mkb=t=>{const b=document.createElement('button');b.textContent=t;return b};
 function codeBlock(lang,code){const d=document.createElement('div');d.className='cb';const h=document.createElement('div');h.className='cbh';const lab=document.createElement('span');lab.className='cbl';lab.textContent='📄 '+(lang||'code')+' · '+code.split('\n').length+' dòng';const bv=mkb('Xem'),bc=mkb('Copy'),be=mkb('↗ Editor');const pre=document.createElement('pre');pre.hidden=true;pre.textContent=code;
-bv.onclick=()=>{pre.hidden=!pre.hidden;bv.textContent=pre.hidden?'Xem':'Thu gọn'};bc.onclick=async()=>{await copyText(code);toast('Đã sao chép')};be.onclick=()=>{$('code').value=code.replace(/\s+$/,'')+'\n';updateChars();if(mq.matches)showTab('code');else if(LY.hideCode){LY.hideCode=false;saveLayout();applyLayout()}toast('Đã đưa vào Code Editor')};h.append(lab,bv,bc,be);d.append(h,pre);return d}
+bv.onclick=()=>{pre.hidden=!pre.hidden;bv.textContent=pre.hidden?'Xem':'Thu gọn'};bc.onclick=async()=>{await copyText(code);toast('Đã sao chép')};be.onclick=()=>{let mg=null;try{mg=mergeLispPatch(code)}catch(e){}if(mg){$('code').value=mg.code;window.CAD_CODE_NAME=mg.name;window.CAD_LISP_FILES.set(mg.name,mg.code)}else $('code').value=code.replace(/\s+$/,'')+'\n';updateChars();if(mq.matches)showTab('code');else if(LY.hideCode){LY.hideCode=false;saveLayout();applyLayout()}toast(mg&&mg.mode==='patch'?('✅ Đã ghép vào '+mg.name+': thay '+mg.replaced.length+' hàm'+(mg.added.length?', thêm '+mg.added.length+' hàm mới':'')):'Đã đưa vào Code Editor')};h.append(lab,bv,bc,be);d.append(h,pre);return d}
 function renderMd(text){const root=document.createElement('div');root.className='md';const L=String(text||'').replace(/\r/g,'').split('\n');let i=0,para=[];const flush=()=>{if(para.length){const p=document.createElement('p');p.innerHTML=inl(para.join(' '));root.append(p);para=[]}};
 const isBul=x=>/^\s*[-*•]\s+/.test(x),isOrd=x=>/^\s*\d+[.)]\s+/.test(x);
 while(i<L.length){const ln=L[i];let m;
@@ -242,7 +277,7 @@ async function toJpeg(src,maxSide=1920,q=.9){let bmp;try{bmp=await createImageBi
 async function makeImageAtt(f,name){const j=await toJpeg(f);return{id:uid(),kind:'image',name:name.replace(/\.[^.]+$/,'')+'.jpg',...j,bytes:Math.round(j.data.length*3/4)}}
 // v3.4.5: ban nen gon (<=1MB base64) de luu vao D1 — AI xem lai anh o moi luot va hien thi khi mo lai hoi thoai
 async function makeMemImg(i){try{const bytes=Uint8Array.from(atob(i.data),c=>c.charCodeAt(0));let m=await toJpeg(new Blob([bytes],{type:i.mime}),1024,.6);if(m.data.length>1000000)m=await toJpeg(new Blob([bytes],{type:i.mime}),640,.5);return m.data.length<=1000000?{mime:m.mime,data:m.data}:null}catch{return null}}
-async function makeTextAtt(f,name){const isLisp=/\.(lsp|mnl)$/i.test(name);if(f.size>(isLisp?10:3)*1024*1024)throw Error(isLisp?'file AutoLISP quá lớn (trên 10 MB)':'file quá lớn (trên 3 MB)');return{id:uid(),kind:'text',name,text:await f.text(),size:f.size,warns:[],isLisp}}
+async function makeTextAtt(f,name){const isLisp=/\.(lsp|mnl)$/i.test(name);if(f.size>(isLisp?10:3)*1024*1024)throw Error(isLisp?'file AutoLISP quá lớn (trên 10 MB)':'file quá lớn (trên 3 MB)');const text=await f.text();if(isLisp){(window.CAD_LISP_FILES=window.CAD_LISP_FILES||new Map()).set(name,text)}return{id:uid(),kind:'text',name,text,size:f.size,warns:[],isLisp}}
 async function makeOfficeAtt(f,name){if(f.size>25*1024*1024)throw Error('file quá lớn (trên 25 MB)');const z=await unzip(await f.arrayBuffer());const ext=name.split('.').pop().toLowerCase();const r=ext==='docx'?await docxText(z):ext==='xlsx'?await xlsxText(z):await pptxText(z);const media=listMedia(z,ext);let text=r.text;if(!text.trim()&&!media.length)throw Error('không đọc được chữ nào trong file');const warns=[...r.warn];if(text.length>400000){text=text.slice(0,400000)+'\n… (đã cắt bớt vì quá dài)';warns.push('Nội dung bị cắt còn 400.000 ký tự đầu')}return{id:uid(),kind:'text',office:ext,name,text,size:f.size,warns,summary:r.summary,media,z,useMedia:false,isLisp:false}}
 // v3.5.0: doc PDF ngay tren trinh duyet (pdf.js): tach chu cho moi model; trang scan/ban ve thi gui anh trang cho model nhin duoc
 let PDFJS=null;async function loadPdfJs(){if(PDFJS)return PDFJS;const base='https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/';try{const m=await import(base+'pdf.min.mjs');m.GlobalWorkerOptions.workerSrc=base+'pdf.worker.min.mjs';PDFJS=m;return m}catch{throw Error('không tải được bộ đọc PDF (kiểm tra mạng)')}}
