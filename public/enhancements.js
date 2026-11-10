@@ -4,7 +4,7 @@
     qwen: { simple: "qwen-flash", complex: "qwen-max" },
     glm: { simple: "glm-5.1", complex: "glm-5.3" },
     claude: { simple: "claude-haiku-5-5", complex: "claude-opus-5-5" },
-    openai: { simple: "gpt-5.5", complex: "gpt-5.6-luna" }
+    openai: { simple: "gpt-5.6-luna", complex: "gpt-5.5" }
   };
   const style = document.createElement("style");
   style.textContent = `
@@ -117,7 +117,7 @@
     for (const [tier, entry] of Object.entries(optTier)) {
       const model = tiers[provider]?.[tier] || "";
       const available = !!model && [...$("model").options].some(option2 => option2.value === model);
-      entry.textContent = (tier === "simple" ? "⚡ Đơn giản — " : "🧠 Phức tạp — ") + (model || "chưa có model");
+      entry.textContent = (tier === "simple" ? "⚡ Đơn giản (rẻ, nghĩ nhanh) — " : "🧠 Phức tạp (nghĩ kỹ) — ") + (model || "chưa có model");
       entry.disabled = !available;
       entry.title = available ? "Chuyển nhanh sang " + model : "Model này không có trong danh sách model hiện tại";
     }
