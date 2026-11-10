@@ -8,11 +8,8 @@
   };
   const style = document.createElement("style");
   style.textContent = `
-    .model-modes{display:flex;align-items:center;gap:7px;padding:7px 14px;border-bottom:1px solid var(--line);color:var(--muted);font-size:11px}
-    .model-modes button{padding:5px 10px;font-size:12px}
-    .model-modes button.active{background:#285e9e;border-color:#3979c1}
-    .model-modes button:disabled{opacity:.45;cursor:not-allowed}
-    .model-modes small{display:block;color:var(--muted);font-size:9px}
+    .model-modes{display:flex;align-items:center;gap:7px;padding:4px 10px;border-bottom:1px solid var(--line);color:var(--muted);font-size:12px}
+    .model-modes select{flex:1;min-width:0;max-width:420px;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:4px 8px;font-size:12px}
     .edit-banner,.analysis-status{padding:7px 9px;margin:0 0 7px;border:1px solid #3a5271;border-radius:8px;font-size:12px}
     .edit-banner{display:flex;align-items:center;justify-content:space-between;background:#1a2433;color:#cbdaf0}
     .analysis-status{background:#172335;color:#a9caff}
@@ -55,80 +52,74 @@
     .result-modal{position:fixed;inset:0;background:#000a;z-index:300;display:flex;align-items:center;justify-content:center;padding:14px}
     .result-modal .rm-box{background:#171d27;border:1px solid #344b69;border-radius:12px;max-width:760px;width:100%;max-height:90vh;overflow:auto;padding:14px}
     .result-modal pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#111822;border-radius:8px;padding:10px;max-height:55vh;overflow:auto}
-    @media(max-width:600px){.model-modes{padding:6px;gap:4px;flex-wrap:wrap}.model-modes button{padding:5px 7px}.model-modes small{font-size:8px}}
+    @media(max-width:600px){.model-modes{padding:4px 8px;gap:6px}.model-modes select{font-size:16px;max-width:none}}
   `;
   document.head.append(style);
 
   const header = document.querySelector(".top");
   const modeBar = document.createElement("div");
   modeBar.className = "model-modes";
-  modeBar.setAttribute("aria-label", "Chọn độ phức tạp của model");
-  modeBar.append(document.createTextNode("Model phù hợp:"));
-  const modeButtons = {};
-  for (const [tier, label] of [["simple", "Đơn giản"], ["complex", "Phức tạp"]]) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.dataset.tier = tier;
-    button.textContent = label;
-    const modelName = document.createElement("small");
-    button.append(modelName);
-    button.onclick = () => {
-      const model = tiers[$("provider").value]?.[tier];
-      if (!model || ![...$("model").options].some(option => option.value === model)) {
-        toast("Model gợi ý không có trong danh sách hiện tại của nhà cung cấp.");
-        return;
-      }
-      $("model").value = model;
-      $("model").dispatchEvent(new Event("change"));
-      updateModes();
-    };
-    modeButtons[tier] = { button, modelName };
-    modeBar.append(button);
+  modeBar.setAttribute("aria-label", "Chọn kiểu trả lời và model phù hợp");
+  modeBar.append(document.createTextNode("⚙ Chế độ:"));
+  const modeSel = document.createElement("select");
+  modeSel.title = "Chọn kiểu trả lời và model phù hợp";
+  const optTier = {};
+  const gTier = document.createElement("optgroup");
+  gTier.label = "Model phù hợp";
+  for (const [tier, label] of [["simple", "⚡ Đơn giản"], ["complex", "🧠 Phức tạp"]]) {
+    const option = document.createElement("option");
+    option.value = "tier:" + tier;
+    option.textContent = label;
+    gTier.append(option);
+    optTier[tier] = option;
   }
+  const gAnswer = document.createElement("optgroup");
+  gAnswer.label = "Kiểu trả lời";
+  for (const [key, label] of [
+    ["explain", "💬 Giải thích — ngắn, dễ hiểu"],
+    ["code", "🛠 Viết code — code đầy đủ"]
+  ]) {
+    const option = document.createElement("option");
+    option.value = "mode:" + key;
+    option.textContent = label;
+    gAnswer.append(option);
+  }
+  modeSel.append(gAnswer, gTier);
+  const paintModeSel = () => { modeSel.value = "mode:" + window.CAD_MODE; };
+  modeSel.onchange = () => {
+    const value = modeSel.value;
+    if (value.startsWith("mode:")) {
+      window.CAD_MODE = value.slice(5);
+      try { localStorage.setItem("answerMode", window.CAD_MODE); } catch {}
+      toast(window.CAD_MODE === "explain" ? "Chế độ Giải thích: AI trả lời ngắn gọn, dễ hiểu, hạn chế code." : "Chế độ Viết code: AI viết code đầy đủ.");
+    } else {
+      const model = tiers[$("provider").value]?.[value.slice(5)];
+      if (!model || ![...$("model").options].some(option2 => option2.value === model)) {
+        toast("Model gợi ý không có trong danh sách hiện tại của nhà cung cấp.");
+      } else {
+        $("model").value = model;
+        $("model").dispatchEvent(new Event("change"));
+        toast("Đã chuyển sang model " + model);
+      }
+    }
+    paintModeSel();
+  };
+  modeBar.append(modeSel);
   header.after(modeBar);
 
   // ---- Kiểu trả lời: Giải thích (ngắn, tiết kiệm token) / Viết code ----
-  const answerSep = document.createElement("span");
-  answerSep.textContent = "·";
-  answerSep.style.margin = "0 4px";
-  modeBar.append(answerSep, document.createTextNode("Kiểu trả lời:"));
-  const answerButtons = {};
   const readMode = () => { try { return localStorage.getItem("answerMode") === "code" ? "code" : "explain"; } catch { return "explain"; } };
   window.CAD_MODE = readMode();
-  function updateAnswerModes() {
-    for (const [key, button] of Object.entries(answerButtons)) button.classList.toggle("active", window.CAD_MODE === key);
-  }
-  for (const [key, label, hint, sub] of [
-    ["explain", "💬 Giải thích", "AI trả lời ngắn, dễ hiểu, không dán lại code dài (tiết kiệm token)", "ngắn · dễ hiểu"],
-    ["code", "🛠 Viết code", "AI viết code đầy đủ và đưa vào khung Code Editor", "code đầy đủ"]
-  ]) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.title = hint;
-    button.textContent = label;
-    const small = document.createElement("small");
-    small.textContent = sub;
-    button.append(small);
-    button.onclick = () => {
-      window.CAD_MODE = key;
-      try { localStorage.setItem("answerMode", key); } catch {}
-      updateAnswerModes();
-      toast(key === "explain" ? "Chế độ Giải thích: AI trả lời ngắn gọn, dễ hiểu, hạn chế code." : "Chế độ Viết code: AI viết code đầy đủ.");
-    };
-    answerButtons[key] = button;
-    modeBar.append(button);
-  }
-  updateAnswerModes();
+  paintModeSel();
 
   function updateModes() {
     const provider = $("provider").value;
-    for (const [tier, entry] of Object.entries(modeButtons)) {
+    for (const [tier, entry] of Object.entries(optTier)) {
       const model = tiers[provider]?.[tier] || "";
-      const available = !!model && [...$("model").options].some(option => option.value === model);
-      entry.modelName.textContent = model || "chưa có model";
-      entry.button.disabled = !available;
-      entry.button.title = available ? "Chuyển nhanh sang " + model : "Model này không có trong danh sách model hiện tại";
-      entry.button.classList.toggle("active", $("model").value === model);
+      const available = !!model && [...$("model").options].some(option2 => option2.value === model);
+      entry.textContent = (tier === "simple" ? "⚡ Đơn giản — " : "🧠 Phức tạp — ") + (model || "chưa có model");
+      entry.disabled = !available;
+      entry.title = available ? "Chuyển nhanh sang " + model : "Model này không có trong danh sách model hiện tại";
     }
   }
   new MutationObserver(updateModes).observe($("model"), { childList: true });
@@ -1168,8 +1159,9 @@
   $("send").addEventListener("click", primeAudio, true);
   const notifyBtn = document.createElement("button");
   notifyBtn.type = "button";
-  const paintNotify = () => { notifyBtn.textContent = notifyOn ? "🔔 Báo khi xong" : "🔕 Tắt báo"; notifyBtn.classList.toggle("active", notifyOn); };
-  notifyBtn.title = "Báo bằng âm thanh/thông báo khi AI trả lời xong (kể cả khi bạn đang ở tab hoặc ứng dụng khác)";
+  notifyBtn.className = "limbtn";
+  const paintNotify = () => { notifyBtn.textContent = notifyOn ? "🔔 Báo khi xong: Bật" : "🔕 Báo khi xong: Tắt"; };
+  notifyBtn.title = "Báo bằng âm thanh/thông báo khi AI trả lời xong (kể cả khi bạn đang ở tab hoặc ứng dụng khác). Nút nằm trong mục ⚙ Cài đặt ở khung trái.";
   notifyBtn.onclick = async () => {
     notifyOn = !notifyOn;
     try { localStorage.setItem("notifyDone", notifyOn ? "on" : "off"); } catch {}
@@ -1181,7 +1173,7 @@
     }
   };
   paintNotify();
-  modeBar.append(notifyBtn);
+  (document.querySelector(".setbody") || modeBar).append(notifyBtn);
 
   // ---- Xem trước ảnh (phóng to) ----
   function openLightbox(src, caption) {
@@ -1375,5 +1367,5 @@
   document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(recoverJobs, 400); });
 
   const version = document.querySelector(".brand small");
-  if (version) version.textContent = "v3.4.7";
+  if (version) version.textContent = "v3.4.8";
 })();
