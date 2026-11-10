@@ -1,6 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "cad-ai-private",
+  "keep_vars": true
   "main": "src/index.ts",
   "compatibility_date": "2026-11-07",
   "assets": {
