@@ -57,55 +57,81 @@
   document.head.append(style);
 
   const header = document.querySelector(".top");
+  // v3.5.0: hàng chế độ nằm ngay dưới ô chọn model: [Chế độ model ▾] [💬 Giải thích] [🛠 Viết code]
+  const modeStyle = document.createElement("style");
+  modeStyle.textContent = `
+    .selcol{display:flex;flex-direction:column;gap:4px;min-width:0}
+    .model-modes{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+    .model-modes select,.model-modes button{font-size:12px;padding:3px 8px;border-radius:7px;line-height:1.3}
+    .model-modes select{flex:0 1 auto;min-width:90px;max-width:200px;background:var(--panel2);color:var(--text);border:1px solid var(--line)}
+    .model-modes .seg{display:inline-flex;flex:none;border:1px solid var(--line);border-radius:7px;overflow:hidden}
+    .model-modes .seg button{border:0;border-radius:0;background:var(--panel2);color:var(--muted)}
+    .model-modes .seg button+button{border-left:1px solid var(--line)}
+    .model-modes .seg button.on{background:#1f4f8f;color:#fff}
+    .composer .selrow select,.composer .selrow button{font-size:12px;padding:4px 8px}
+    .composer .row .selcol{flex:0 1 auto}
+    .composer .row .selcol .selrow{order:0;flex:none}
+    @media(max-width:600px){.composer .row .selcol{flex:1 1 100%;order:3}.model-modes select{font-size:16px;max-width:none;flex:1 1 auto}.model-modes .seg button{font-size:13px}}
+  `;
+  document.head.append(modeStyle);
   const modeBar = document.createElement("div");
   modeBar.className = "model-modes";
-  modeBar.setAttribute("aria-label", "Chọn kiểu trả lời và model phù hợp");
-  modeBar.append(document.createTextNode("⚙ Chế độ:"));
+  modeBar.setAttribute("aria-label", "Chọn model phù hợp và kiểu trả lời");
   const modeSel = document.createElement("select");
-  modeSel.title = "Chọn kiểu trả lời và model phù hợp";
+  modeSel.title = "Chọn nhanh model theo độ khó";
+  const optHead = document.createElement("option");
+  optHead.value = "";
+  optHead.textContent = "⚙ Chế độ";
+  modeSel.append(optHead);
   const optTier = {};
-  const gTier = document.createElement("optgroup");
-  gTier.label = "Model phù hợp";
-  for (const [tier, label] of [["simple", "⚡ Đơn giản"], ["complex", "🧠 Phức tạp"]]) {
+  for (const tier of ["simple", "complex"]) {
     const option = document.createElement("option");
-    option.value = "tier:" + tier;
-    option.textContent = label;
-    gTier.append(option);
+    option.value = tier;
+    modeSel.append(option);
     optTier[tier] = option;
   }
-  const gAnswer = document.createElement("optgroup");
-  gAnswer.label = "Kiểu trả lời";
-  for (const [key, label] of [
-    ["explain", "💬 Giải thích — ngắn, dễ hiểu"],
-    ["code", "🛠 Viết code — code đầy đủ"]
-  ]) {
-    const option = document.createElement("option");
-    option.value = "mode:" + key;
-    option.textContent = label;
-    gAnswer.append(option);
-  }
-  modeSel.append(gAnswer, gTier);
-  const paintModeSel = () => { modeSel.value = "mode:" + window.CAD_MODE; };
   modeSel.onchange = () => {
-    const value = modeSel.value;
-    if (value.startsWith("mode:")) {
-      window.CAD_MODE = value.slice(5);
-      try { localStorage.setItem("answerMode", window.CAD_MODE); } catch {}
-      toast(window.CAD_MODE === "explain" ? "Chế độ Giải thích: AI trả lời ngắn gọn, dễ hiểu, hạn chế code." : "Chế độ Viết code: AI viết code đầy đủ.");
-    } else {
-      const model = tiers[$("provider").value]?.[value.slice(5)];
-      if (!model || ![...$("model").options].some(option2 => option2.value === model)) {
-        toast("Model gợi ý không có trong danh sách hiện tại của nhà cung cấp.");
-      } else {
-        $("model").value = model;
-        $("model").dispatchEvent(new Event("change"));
-        toast("Đã chuyển sang model " + model);
-      }
+    const tier = modeSel.value;
+    modeSel.value = "";
+    if (!tier) return;
+    const model = tiers[$("provider").value]?.[tier];
+    if (!model || ![...$("model").options].some(option2 => option2.value === model)) {
+      toast("Model gợi ý không có trong danh sách hiện tại của nhà cung cấp.");
+      return;
     }
-    paintModeSel();
+    $("model").value = model;
+    $("model").dispatchEvent(new Event("change"));
+    toast("Đã chuyển sang model " + model);
   };
-  modeBar.append(modeSel);
-  header.after(modeBar);
+  const seg = document.createElement("div");
+  seg.className = "seg";
+  const modeBtns = {};
+  for (const [key, label, tip] of [
+    ["explain", "💬 Giải thích", "Trả lời ngắn, dễ hiểu, hạn chế code (rẻ nhất, không suy nghĩ)"],
+    ["code", "🛠 Viết code", "Viết code đầy đủ"]
+  ]) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.title = tip;
+    button.onclick = () => {
+      window.CAD_MODE = key;
+      try { localStorage.setItem("answerMode", key); } catch {}
+      paintModeSel();
+      toast(key === "explain" ? "Chế độ Giải thích: AI trả lời ngắn gọn, dễ hiểu, hạn chế code." : "Chế độ Viết code: AI viết code đầy đủ.");
+    };
+    seg.append(button);
+    modeBtns[key] = button;
+  }
+  const paintModeSel = () => { for (const [key, button] of Object.entries(modeBtns)) button.classList.toggle("on", window.CAD_MODE === key); };
+  modeBar.append(modeSel, seg);
+  const selRow = document.querySelector(".composer .selrow");
+  if (selRow) {
+    const col = document.createElement("div");
+    col.className = "selcol " + selRow.className.replace(/\bselrow\b/, "").trim();
+    selRow.before(col);
+    col.append(selRow, modeBar);
+  } else header.after(modeBar);
 
   // ---- Kiểu trả lời: Giải thích (ngắn, tiết kiệm token) / Viết code ----
   const readMode = () => { try { return localStorage.getItem("answerMode") === "code" ? "code" : "explain"; } catch { return "explain"; } };
@@ -119,7 +145,6 @@
       const available = !!model && [...$("model").options].some(option2 => option2.value === model);
       entry.textContent = (tier === "simple" ? "⚡ Đơn giản (rẻ, nghĩ nhanh) — " : "🧠 Phức tạp (nghĩ kỹ) — ") + (model || "chưa có model");
       entry.disabled = !available;
-      entry.title = available ? "Chuyển nhanh sang " + model : "Model này không có trong danh sách model hiện tại";
     }
   }
   new MutationObserver(updateModes).observe($("model"), { childList: true });
