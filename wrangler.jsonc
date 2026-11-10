@@ -2,10 +2,6 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "cad-ai-private",
   "keep_vars": true,
-  "vars": {
-    "DEEPSEEK_API_KEY": "f5a73ec1-7015-4aef-9369-e2f8e06f3e27",
-    "ANTHROPIC_API_KEY": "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"
-  },
   "main": "src/index.ts",
   "compatibility_date": "2026-11-07",
   "assets": {
