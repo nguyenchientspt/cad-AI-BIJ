@@ -32,6 +32,9 @@ export interface Env {
   MAX_MESSAGE_CHARS?: string;   // so ky tu toi da cua 1 tin nhan/file gui len (mac dinh 600000)
   MAX_TEXT_FILE_CHARS?: string; // ky tu toi da trong cac tep van ban gui rieng (mac dinh 3000000)
   MAX_TOKENS?: string;          // tuy chon: tran do dai cau tra loi / luot (de trong = khong gioi han)
+  RESTORE_FILE_CHARS?: string;  // tong ky tu tep cu tu dong gui lai moi luot (mac dinh 60000)
+  RESTORE_FILE_MAX_ONE?: string; // tep cu lon hon muc nay thi khong tu gui lai, tru khi nhac ten (mac dinh 40000)
+  REPLY_HISTORY_MSGS?: string;  // so tin lich su gui kem khi tra loi 1 doan cu (mac dinh 4)
   MAX_HISTORY_MSGS?: string;    // so tin nhan lich su toi da gui kem (mac dinh 30)
   MAX_HISTORY_CHARS?: string;   // tong ky tu lich su toi da gui kem (mac dinh 120000)
   DAILY_TOKEN_LIMIT?: string;   // han muc token/ngay (0 = khong gioi han)
@@ -135,7 +138,10 @@ const CODE_RULES =
   "Không chép lại code ngoài khối code.";
 
 const REPLY_RULES =
-  "Tin nhắn của người dùng bắt đầu bằng \"↩ Trả lời đoạn: “...”\": đó là đoạn họ chọn từ cuộc trò chuyện trước đó. Hãy lấy đoạn trích đó làm trọng tâm để hiểu và trả lời câu hỏi/yêu cầu đi kèm; chỉ nhắc lại ý chính khi cần, không chép lại cả đoạn.";
+  "Tin nhắn của người dùng bắt đầu bằng \"↩ Trả lời đoạn: “...”\": đó là đoạn họ chọn từ cuộc trò chuyện trước đó. " +
+  "CHỈ trả lời đúng câu hỏi về đoạn trích đó, ngắn gọn, đi thẳng vào ý. Không tóm tắt lại cả cuộc trò chuyện, không phân tích lại toàn bộ file, " +
+  "không lan sang phần khác nếu người dùng không hỏi. Nếu cần sửa code thì chỉ đưa đúng hàm/đoạn cần thay (ghi rõ thay ở đâu), không chép lại cả file. " +
+  "Không chép lại đoạn trích.";
 
 const IMAGE_MEMORY_RULES =
   "GHI NHỚ NỘI DUNG ẢNH ĐÍNH KÈM VÀO LỊCH SỬ CHAT: Người dùng đã gửi kèm ảnh bản vẽ/hình ảnh lỗi. " +
@@ -1684,27 +1690,51 @@ export default {
           return json({error:"Model DeepSeek đang chọn không được xác nhận hỗ trợ ảnh. Để tránh AI đoán nội dung, ảnh chưa được gửi. Hãy chuyển sang Claude hoặc ChatGPT (OpenAI), rồi gửi lại."},400);
         if (!userText && images.length && !textFiles.length) userText = "Hãy xem và phân tích ảnh đính kèm.";
         if (!userText && textFiles.length) userText = "Hãy đọc kỹ tệp văn bản đính kèm và thực hiện yêu cầu trong đó.";
+        let skippedFilesNote = "";
+        // v3.5.0: trả lời 1 đoạn cũ (↩) → chỉ gửi phần liên quan: không tự gửi lại tệp/ảnh cũ, ít lịch sử.
+        const isReply = userText.startsWith("↩ Trả lời đoạn:");
+        const replyQuestion = isReply ? userText.replace(/^↩ Trả lời đoạn: “[\s\S]*?”\n\n/, "") : "";
         // v3.4.4: Tự động khôi phục mọi tệp văn bản/LISP và nội dung dài đã gửi trong lịch sử (SQLite D1)
         // để AI nhớ được ở mọi lượt sau, kể cả khi mở hội thoại trên máy khác. Trùng tên thì giữ bản mới gửi.
         {
           const prevUserMsgs = await env.DB.prepare(
             "SELECT content FROM messages WHERE conversation_id=? AND role='user' ORDER BY rowid DESC LIMIT 40"
           ).bind(conversationId).all<{ content: string }>();
+          // v3.5.0: khôi phục CÓ CHỌN LỌC để không gửi lại mọi tệp cũ ở mỗi lượt (rất tốn token):
+          //  - tệp được nhắc tên trong câu hỏi hiện tại: luôn gửi lại;
+          //  - còn lại chỉ gửi lại tệp LISP/DCL nhỏ, mới nhất trước, trong ngân sách RESTORE_FILE_CHARS;
+          //  - tệp lớn/DXF... không gửi lại, chỉ báo tên để AI biết và nhắc người dùng.
           const seenNames = new Set(textFiles.map(f => f.name));
+          const budget = num(env.RESTORE_FILE_CHARS, 60000);
+          const maxOne = num(env.RESTORE_FILE_MAX_ONE, 40000);
+          const asked = (isReply ? replyQuestion : userText).toLowerCase();
+          const skipped: { name: string; chars: number }[] = [];
+          let restoredChars = 0;
           for (const msg of prevUserMsgs.results || []) {
             const extracted = extractFilesFromContent(msg.content);
             for (const file of extracted) {
-              if (!seenNames.has(file.name) && (totalTextFileChars + file.text.length <= maxTextFile)) {
-                seenNames.add(file.name);
+              if (seenNames.has(file.name)) continue;
+              seenNames.add(file.name);
+              const base = file.name.toLowerCase().replace(/\.[^.]+$/, "");
+              const mentioned = asked.includes(file.name.toLowerCase()) || (base.length >= 4 && asked.includes(base));
+              const isCode = /\.(lsp|mnl|dcl|scr)$/i.test(file.name);
+              const fitsTotal = totalTextFileChars + file.text.length <= maxTextFile;
+              // Chế độ trả lời đoạn trích: chỉ gửi lại tệp được nhắc tên trong câu hỏi.
+              const ok = fitsTotal && (mentioned || (!isReply && isCode && file.text.length <= maxOne && restoredChars + file.text.length <= budget));
+              if (ok) {
                 textFiles.push(file);
                 totalTextFileChars += file.text.length;
-              }
+                if (!mentioned) restoredChars += file.text.length;
+              } else skipped.push({ name: file.name, chars: file.text.length });
             }
           }
+          if (skipped.length) skippedFilesNote = "Các tệp đã gửi ở lượt trước nhưng KHÔNG gửi lại lượt này để tiết kiệm token: " +
+            skipped.map(f => f.name + " (" + f.chars.toLocaleString("vi-VN") + " ký tự)").join("; ") +
+            ". Nếu cần nội dung của tệp nào để trả lời chính xác, hãy nói rõ và đề nghị người dùng nhắc đúng tên tệp đó trong câu hỏi (hệ thống sẽ tự gửi lại) — tuyệt đối không đoán nội dung.";
         }
         // v3.4.5: nap lai cac anh da gui truoc do trong hoi thoai (ban nen gon trong D1) — AI luon con nhin thay anh
         let pastImages: { name: string; mime: string; data: string }[] = [];
-        if (provider !== "deepseek") {
+        if (provider !== "deepseek" && (!isReply || /ảnh|hình|bản vẽ|image/i.test(replyQuestion))) {
           await ensureChatImages(env);
           const imgRows = await env.DB.prepare(
             "SELECT name,mime,data FROM chat_images WHERE conversation_id=? ORDER BY rowid DESC LIMIT 12"
@@ -1714,7 +1744,7 @@ export default {
         const history = Array.isArray(body.history) ? trimHistory(body.history.slice(-40).map((m:any)=>({
           role: m.role === "assistant" ? "assistant" : "user",
           content: safeText(stripFileBodies(typeof m.content === "string" ? m.content : ""),30000)
-        })), num(env.MAX_HISTORY_MSGS,30), num(env.MAX_HISTORY_CHARS,120000)) : [];
+        })), isReply ? num(env.REPLY_HISTORY_MSGS,4) : num(env.MAX_HISTORY_MSGS,30), isReply ? 20000 : num(env.MAX_HISTORY_CHARS,120000)) : [];
         const persist = body.persist !== false;
         if (!userText) return json({error:"Nội dung yêu cầu đang trống."},400);
         if (!conversationId) return json({error:"Thiếu mã hội thoại."},400);
@@ -1798,6 +1828,7 @@ export default {
           ...(imagesMsg ? [imagesMsg] : []),
           ...(answerMode === "explain" ? [{ role:"system", grp:"dyn", content:EXPLAIN_RULES }] : (body.mode === "code" ? [{ role:"system", grp:"dyn", content:CODE_RULES }] : [])),
           ...(images.length ? [{ role:"system", grp:"dyn", content:IMAGE_MEMORY_RULES }] : []),
+          ...(skippedFilesNote ? [{ role:"system", grp:"dyn", content:skippedFilesNote }] : []),
           ...(userText.startsWith("↩ Trả lời đoạn:") ? [{ role:"system", grp:"dyn", content:REPLY_RULES }] : []),
           ...history,
           userMsg
