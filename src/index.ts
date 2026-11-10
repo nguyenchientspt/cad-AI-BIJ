@@ -44,7 +44,7 @@ export interface Env {
   USD_VND?: string;             // ty gia quy doi hien tren giao dien (mac dinh 26000 dong/USD)
   PRICES?: string;              // JSON gia USD/1 trieu token: {"model":{"in":x,"out":y}}
 }
-const APP_VERSION = "3.4.8";
+const APP_VERSION = "3.5.0";
 const CORS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: CORS });
 const now = () => new Date().toISOString();
@@ -230,6 +230,33 @@ async function getLimits(env: Env) {
     monthly: { tokens: val.monthly_tokens, usd: val.monthly_usd },
     source
   };
+}
+
+
+// ---------- v3.5.0: Han muc rieng tung model (USD/thang) ----------
+async function getModelLimits(env: Env): Promise<Record<string, number>> {
+  await ensureSettings(env);
+  const row = await env.DB.prepare("SELECT value FROM app_settings WHERE key=?").bind("model_limits").first<{ value: string }>();
+  const out: Record<string, number> = {};
+  try {
+    const o = JSON.parse(row?.value || "{}");
+    for (const [k, v] of Object.entries(o)) { const n = Number(v); if (okModel(k) && Number.isFinite(n) && n > 0) out[k] = n; }
+  } catch { /* du lieu hong thi coi nhu chua dat */ }
+  return out;
+}
+async function monthModelUsage(env: Env) {
+  await ensureUsage(env);
+  const rows = await env.DB.prepare(
+    "SELECT model,COALESCE(SUM(input_tokens),0) AS input_tokens,COALESCE(SUM(output_tokens),0) AS output_tokens," +
+    "COALESCE(SUM(requests),0) AS requests FROM usage_log WHERE substr(day,1,7)=? GROUP BY model"
+  ).bind(vnMonth()).all<{ model: string; input_tokens: number; output_tokens: number; requests: number }>();
+  return (rows.results || []).map(r => {
+    const pr = priceOf(env, r.model);
+    return {
+      model: r.model, requests: r.requests, tokens: r.input_tokens + r.output_tokens,
+      cost: pr ? (r.input_tokens * pr.in + r.output_tokens * pr.out) / 1e6 : null
+    };
+  });
 }
 
 let usageReady = false;
@@ -753,8 +780,10 @@ async function providerCall(env: Env, provider: string, modelWanted: string, mes
   if (!resp.ok) {
     const detail = data?.error?.message || data?.message || ("HTTP " + resp.status);
     const money = resp.status === 402 || /insufficient|balance|quota|credit|billing|exceeded/i.test(String(detail));
-    const hasImg = messages.some(m => Array.isArray(m.content));
+    const hasImg = messages.some(m => Array.isArray(m.content)) && /image|vision|media|content type|multimodal/i.test(String(detail));
+    const badKey = resp.status === 401 || /invalid.*(api.?key|x-api-key)|authentication|unauthori[sz]ed/i.test(String(detail));
     throw new Error("Nhà cung cấp AI trả lỗi: " + detail +
+      (badKey ? " → API key của " + p.label + " trên Cloudflare bị sai hoặc đã bị xóa: tạo key mới rồi bấm Rotate ở dòng secret tương ứng." : "") +
       (money ? " → Tài khoản " + p.label + " hết số dư/hạn mức: hãy nạp thêm hoặc chọn nhà cung cấp khác." : "") +
       (hasImg ? " → Model này có thể không đọc được ảnh. Hãy chọn model có khả năng nhìn (Claude, ChatGPT, Qwen-VL, GLM-V...) hoặc bỏ ảnh đi." : ""));
   }
@@ -1258,6 +1287,28 @@ export default {
         return json({ ok: true });
       }
 
+      if (path === "/api/model-limits" && request.method === "PUT") {
+        const body:any = await request.json().catch(() => null);
+        if (!body || typeof body.limits !== "object" || body.limits === null) return json({ error: "Dữ liệu không hợp lệ." }, 400);
+        const clean: Record<string, number> = {};
+        for (const [k, v] of Object.entries(body.limits)) {
+          const name = String(k).trim();
+          if (!name) continue;
+          if (!okModel(name)) return json({ error: "Tên model không hợp lệ: " + name }, 400);
+          const n = Number(v);
+          if (!Number.isFinite(n) || n < 0) return json({ error: "Hạn mức của " + name + " phải là số không âm." }, 400);
+          if (n > 1e7) return json({ error: "Hạn mức của " + name + " quá lớn." }, 400);
+          if (n > 0) clean[name] = Math.round(n * 10000) / 10000;   // 0 = bo gioi han
+        }
+        if (Object.keys(clean).length > 50) return json({ error: "Tối đa 50 model." }, 400);
+        await ensureSettings(env);
+        await env.DB.prepare(
+          "INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?) " +
+          "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at"
+        ).bind("model_limits", JSON.stringify(clean), now()).run();
+        return json({ ok: true });
+      }
+
       if (path === "/api/usage" && request.method === "GET") {
         await ensureUsage(env);
         const rows = await env.DB.prepare(
@@ -1282,7 +1333,11 @@ export default {
         const L = await getLimits(env);
         const today = await todayUsage(env);
         const month = await monthUsage(env);
+        const modelsMonth = await monthModelUsage(env);
+        const modelLimits = await getModelLimits(env);
         return json({
+          models: modelsMonth,
+          model_limits: modelLimits,
           today,
           limits: L.daily,
           month,
@@ -1790,6 +1845,16 @@ export default {
             return json({error:"Đã đạt hạn mức $"+mUsd+" trong tháng này. Tăng hạn mức ở nút ⚙ khung bên trái hoặc đợi sang tháng sau."},429);
         }
 
+        {
+          const effModel = okModel(wantModel) ? wantModel : (getProv(env, provider)?.def || "");
+          const mdlLims = await getModelLimits(env);
+          const mdlLim = mdlLims[effModel];
+          if (mdlLim) {
+            const mdlUse = (await monthModelUsage(env)).find(x => x.model === effModel);
+            if (mdlUse && mdlUse.cost !== null && mdlUse.cost >= mdlLim)
+              return json({error:"Model "+effModel+" đã hết hạn mức $"+mdlLim+" trong tháng này. Hãy chọn model khác còn hạn mức, hoặc tăng hạn mức ở nút ⚙ khung bên trái."},429);
+          }
+        }
         const pk = getProv(env, provider)?.kind;
         const receipts = textFiles.map(file => ({ name: file.name, ...describeText(file.text) }));
         const attachedText = textFiles.map((file,index) => {
