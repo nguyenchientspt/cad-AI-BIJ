@@ -134,13 +134,16 @@ const EXPLAIN_RULES =
 const CODE_RULES =
   "CHẾ ĐỘ VIẾT CODE — NGẮN GỌN, XÚC TÍCH (ưu tiên hơn các quy tắc định dạng ở trên: không dùng tiêu đề ##, không dùng bảng, không chia nhiều mục). " +
   "Người dùng KHÔNG phải lập trình viên và không đọc code. Phần chữ chỉ gồm tối đa 3–5 gạch đầu dòng ngắn bằng lời đời thường: (1) thay đổi này giúp được gì, (2) cách dùng hoặc lệnh gõ trong AutoCAD nếu có, (3) vị trí dán/thay thế nếu là sửa file có sẵn, (4) một lưu ý quan trọng nhất nếu có. Không phân tích nguyên nhân kỹ thuật dài dòng, không liệt kê tên hàm/biến trong lời giải thích. " +
-  "Sau phần chữ, đưa code trong đúng MỘT khối ```lisp. Nếu là chương trình mới thì đưa chương trình hoàn chỉnh; nếu là sửa file có sẵn thì chỉ đưa các hàm/đoạn thay đổi (ghi rõ trong 1 gạch đầu dòng là thay hàm nào), trừ khi người dùng yêu cầu rõ cả file. " +
+  "Sau phần chữ, đưa code trong đúng MỘT khối ```lisp. Nếu là chương trình mới thì đưa chương trình hoàn chỉnh; nếu là sửa file có sẵn thì chỉ đưa các hàm thay đổi hoặc thêm mới, trừ khi người dùng yêu cầu rõ cả file. " +
+  "QUAN TRỌNG khi sửa file có sẵn: mỗi hàm thay đổi phải là NGUYÊN VẸN một biểu thức (defun TÊN ...) từ đầu tới dấu ngoặc đóng cuối, GIỮ ĐÚNG TÊN HÀM cũ, " +
+  "không dùng \"...\" hay chú thích kiểu \"giữ nguyên phần còn lại\" bên trong hàm, không đưa đoạn lẻ nằm ngoài defun — web sẽ tự thay đúng hàm cùng tên vào file gốc và ghép thành file hoàn chỉnh. " +
+  "Hàm mới thì đặt tên mới. Ghi trong 1 gạch đầu dòng là thay/thêm hàm nào. " +
   "Không chép lại code ngoài khối code.";
 
 const REPLY_RULES =
   "Tin nhắn của người dùng bắt đầu bằng \"↩ Trả lời đoạn: “...”\": đó là đoạn họ chọn từ cuộc trò chuyện trước đó. " +
   "CHỈ trả lời đúng câu hỏi về đoạn trích đó, ngắn gọn, đi thẳng vào ý. Không tóm tắt lại cả cuộc trò chuyện, không phân tích lại toàn bộ file, " +
-  "không lan sang phần khác nếu người dùng không hỏi. Nếu cần sửa code thì chỉ đưa đúng hàm/đoạn cần thay (ghi rõ thay ở đâu), không chép lại cả file. " +
+  "không lan sang phần khác nếu người dùng không hỏi. Nếu cần sửa code thì chỉ đưa NGUYÊN VẸN các hàm (defun ...) cần thay, giữ đúng tên hàm cũ (web tự ghép vào file gốc), không chép lại cả file, không đưa đoạn lẻ. " +
   "Không chép lại đoạn trích.";
 
 const IMAGE_MEMORY_RULES =
