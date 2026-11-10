@@ -152,6 +152,133 @@
   $("model").addEventListener("change", updateModes);
   updateModes();
 
+  // ---- v3.5.0: ô chọn model dạng sổ xuống (bảng chọn có tên, mô tả, dấu ✓) giống app chính hãng ----
+  const pickStyle = document.createElement("style");
+  pickStyle.textContent = `
+    #model{display:none!important}
+    .mp-btn{display:inline-flex;align-items:center;justify-content:space-between;gap:6px;flex:1 1 auto;min-width:0;max-width:200px;text-align:left;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:4px 8px;font-size:12px}
+    .mp-btn span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .mp-btn i{font-style:normal;color:var(--muted);flex:none}
+    .mp-ov{position:fixed;inset:0;z-index:400;background:transparent}
+    .mp-sheet{position:fixed;z-index:401;background:var(--panel);color:var(--text);border:1px solid var(--line);box-shadow:0 12px 40px #000a;display:flex;flex-direction:column;overflow:hidden}
+    .mp-head{display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid var(--line);font-weight:650;font-size:14px}
+    .mp-x{padding:2px 9px;border-radius:999px;line-height:1.4}
+    .mp-list{overflow:auto;padding:6px}
+    .mp-item{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;text-align:left;background:transparent;border:0;border-radius:9px;padding:10px 12px}
+    .mp-item+.mp-item{border-top:1px solid var(--line);border-radius:0}
+    .mp-item:hover,.mp-item:focus-visible{background:var(--panel2);outline:none}
+    .mp-name{font-size:14px;font-weight:600}
+    .mp-desc{font-size:12px;color:var(--muted);margin-top:1px}
+    .mp-badge{font-size:10px;font-weight:600;color:#a9caff;background:#1c2c44;border:1px solid #3a5271;border-radius:999px;padding:1px 7px;margin-left:6px;vertical-align:1px}
+    .mp-check{color:var(--blue);font-size:18px;flex:none}
+    .mp-foot{padding:8px 14px 12px;color:var(--muted);font-size:11px}
+    @media(min-width:601px){.mp-sheet{width:360px;max-height:60vh;border-radius:12px}}
+    @media(max-width:600px){.mp-ov{background:#0009}.mp-sheet{left:0;right:0;bottom:0;max-height:78vh;border-radius:18px 18px 0 0;padding-bottom:env(safe-area-inset-bottom)}.mp-item{padding:14px 12px}.mp-name{font-size:16px}.mp-desc{font-size:13px}}
+  `;
+  document.head.append(pickStyle);
+  const cap = t => t.charAt(0).toUpperCase() + t.slice(1);
+  const niceModel = id => {
+    const m = /^claude-(opus|sonnet|haiku|fable)-(\d+)-(\d+)/i.exec(id);
+    return m ? cap(m[1].toLowerCase()) + " " + m[2] + "." + m[3] : id;
+  };
+  const modelDesc = id => {
+    for (const [re, text] of [
+      [/claude-opus/i, "Mạnh nhất, nghĩ kỹ · việc khó, logic phức tạp"],
+      [/claude-sonnet/i, "Cân bằng giá và chất lượng · việc hằng ngày"],
+      [/claude-haiku/i, "Nhanh và rẻ nhất · hỏi nhanh, sửa nhỏ, xem ảnh"],
+      [/claude-fable/i, "Dành cho thử thách khó nhất"],
+      [/deepseek.*pro/i, "Suy luận sâu · viết, sửa LISP khó (không xem ảnh)"],
+      [/deepseek/i, "Rẻ và nhanh · việc thường (không xem ảnh)"],
+      [/qwen.*(max|plus)/i, "Mạnh, cân bằng giá · việc phức tạp"],
+      [/qwen/i, "Nhanh, rẻ · việc đơn giản"],
+      [/glm/i, "Model của Z.ai · tiếng Việt và code khá tốt"],
+      [/gpt.*luna/i, "Rẻ và nhanh nhất của ChatGPT"],
+      [/gpt.*(sol|terra)/i, "Mạnh hơn, giá cao hơn"],
+      [/gpt/i, "Model của ChatGPT"]
+    ]) if (re.test(id)) return text;
+    return "";
+  };
+  const tierOf = id => { const t = tiers[$("provider").value] || {}; return t.simple === id ? "⚡ Đơn giản" : t.complex === id ? "🧠 Phức tạp" : ""; };
+  const modelBtn = document.createElement("button");
+  modelBtn.type = "button";
+  modelBtn.className = "mp-btn";
+  modelBtn.title = "Chọn model";
+  const modelLabel = document.createElement("span");
+  const modelCaret = document.createElement("i");
+  modelCaret.textContent = "▾";
+  modelBtn.append(modelLabel, modelCaret);
+  $("model").before(modelBtn);
+  const paintModelBtn = () => { modelLabel.textContent = niceModel($("model").value || "") || "Chọn model"; modelBtn.title = $("model").value || "Chọn model"; };
+  new MutationObserver(paintModelBtn).observe($("model"), { childList: true });
+  $("model").addEventListener("change", paintModelBtn);
+  $("provider").addEventListener("change", () => setTimeout(paintModelBtn, 0));
+  paintModelBtn();
+
+  let pickerOpen = null;
+  const closePicker = () => { if (pickerOpen) { document.removeEventListener("keydown", pickerOpen.onKey, true); pickerOpen.ov.remove(); pickerOpen.sheet.remove(); pickerOpen = null; } };
+  const openPicker = () => {
+    if (pickerOpen) return closePicker();
+    const ov = document.createElement("div");
+    ov.className = "mp-ov";
+    const sheet = document.createElement("div");
+    sheet.className = "mp-sheet";
+    sheet.setAttribute("role", "dialog");
+    sheet.setAttribute("aria-label", "Chọn mô hình");
+    const head = document.createElement("div");
+    head.className = "mp-head";
+    const x = document.createElement("button");
+    x.type = "button"; x.className = "mp-x"; x.textContent = "✕"; x.title = "Đóng";
+    x.onclick = closePicker;
+    const ttl = document.createElement("span");
+    ttl.textContent = "Chọn mô hình";
+    head.append(x, ttl);
+    const list = document.createElement("div");
+    list.className = "mp-list";
+    const current = $("model").value;
+    for (const opt of [...$("model").options]) {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "mp-item";
+      const txt = document.createElement("div");
+      const name = document.createElement("div");
+      name.className = "mp-name";
+      name.textContent = niceModel(opt.value);
+      const tier = tierOf(opt.value);
+      if (tier) { const badge = document.createElement("span"); badge.className = "mp-badge"; badge.textContent = tier; name.append(badge); }
+      txt.append(name);
+      const desc = modelDesc(opt.value);
+      if (desc || niceModel(opt.value) !== opt.value) {
+        const d = document.createElement("div");
+        d.className = "mp-desc";
+        d.textContent = (niceModel(opt.value) !== opt.value ? opt.value + (desc ? " · " : "") : "") + desc;
+        txt.append(d);
+      }
+      item.append(txt);
+      if (opt.value === current) { const ck = document.createElement("span"); ck.className = "mp-check"; ck.textContent = "✓"; item.append(ck); }
+      item.onclick = () => {
+        closePicker();
+        if (opt.value !== $("model").value) { $("model").value = opt.value; $("model").dispatchEvent(new Event("change")); }
+      };
+      list.append(item);
+    }
+    const foot = document.createElement("div");
+    foot.className = "mp-foot";
+    foot.textContent = "Chi phí thật xem ở mục Hạn mức & mức sử dụng. ⚡ rẻ, nghĩ nhanh · 🧠 mạnh, nghĩ kỹ.";
+    sheet.append(head, list, foot);
+    document.body.append(ov, sheet);
+    if (window.matchMedia("(min-width:601px)").matches) {
+      const r = modelBtn.getBoundingClientRect();
+      sheet.style.left = Math.max(8, Math.min(r.left, innerWidth - 368)) + "px";
+      sheet.style.bottom = Math.max(8, innerHeight - r.top + 6) + "px";
+    }
+    const onKey = e => { if (e.key === "Escape") { e.stopPropagation(); closePicker(); } };
+    document.addEventListener("keydown", onKey, true);
+    ov.onclick = closePicker;
+    pickerOpen = { ov, sheet, onKey };
+    (list.querySelector(".mp-check")?.parentElement || list.firstChild)?.focus?.();
+  };
+  modelBtn.onclick = openPicker;
+
   const stopButton = document.createElement("button");
   stopButton.type = "button";
   stopButton.className = "stop-button";
