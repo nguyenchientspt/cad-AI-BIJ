@@ -1,0 +1,24 @@
+CAD AI Private v3.2.3 - Dropbox OAuth chat and attachment sync
+
+Dropbox app setup (one time):
+1. Create a Dropbox app with the App Folder access type.
+2. Enable these permissions: files.content.read, files.content.write, files.metadata.write.
+3. Add this exact redirect URI in the Dropbox app settings:
+   https://YOUR-WORKER-HOST/api/dropbox/callback
+4. Set the Worker secrets without sharing or embedding them in the ZIP:
+   npx wrangler secret put DROPBOX_APP_KEY
+   npx wrangler secret put DROPBOX_APP_SECRET
+   npx wrangler secret put DROPBOX_TOKEN_ENCRYPTION_KEY
+5. Deploy the Worker, open the website on each device, and choose "Ket noi Dropbox".
+   Approve the Dropbox access request. On other devices, use the same Dropbox account.
+6. Choose "Dong bo Dropbox" to import existing Dropbox conversations and sync
+   conversations already stored in D1.
+
+Dropbox sync uses server-side OAuth and works in mobile browsers; Dropbox Desktop
+and local folder-picker permissions are no longer required. App data is stored
+inside Dropbox's CAD AI app folder. Refresh tokens are encrypted before storage
+in D1. Attachments are limited to 50 MB each and 90 MB total per sync request.
+
+Use "Ngat ket noi Dropbox" to remove the local connection and revoke the token.
+If revocation fails while offline, remove CAD AI from Dropbox's connected apps page.
+Files previously stored only in R2 are not copied automatically.

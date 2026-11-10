@@ -1,0 +1,1379 @@
+(() => {
+  const tiers = {
+    deepseek: { simple: "deepseek-flash", complex: "deepseek-v4-pro" },
+    qwen: { simple: "qwen-flash", complex: "qwen-max" },
+    glm: { simple: "glm-5.1", complex: "glm-5.3" },
+    claude: { simple: "claude-haiku-5-5", complex: "claude-opus-5-5" },
+    openai: { simple: "gpt-5.5", complex: "gpt-5.6-luna" }
+  };
+  const style = document.createElement("style");
+  style.textContent = `
+    .model-modes{display:flex;align-items:center;gap:7px;padding:7px 14px;border-bottom:1px solid var(--line);color:var(--muted);font-size:11px}
+    .model-modes button{padding:5px 10px;font-size:12px}
+    .model-modes button.active{background:#285e9e;border-color:#3979c1}
+    .model-modes button:disabled{opacity:.45;cursor:not-allowed}
+    .model-modes small{display:block;color:var(--muted);font-size:9px}
+    .edit-banner,.analysis-status{padding:7px 9px;margin:0 0 7px;border:1px solid #3a5271;border-radius:8px;font-size:12px}
+    .edit-banner{display:flex;align-items:center;justify-content:space-between;background:#1a2433;color:#cbdaf0}
+    .analysis-status{background:#172335;color:#a9caff}
+    .analysis-status[hidden],.edit-banner[hidden]{display:none}
+    .auto-text-file{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 9px;margin:0 0 7px;border:1px solid #3a5271;border-radius:8px;background:#172335;color:#cbdaf0;font-size:12px}
+    .auto-text-file[hidden]{display:none}
+    .auto-text-file a{color:#a9caff}
+    .auto-text-file button{padding:3px 8px;font-size:11px}
+    .dropbox-link{width:100%;text-align:left}
+    .dropbox-disconnect{width:100%;text-align:left}
+    .dropbox-state{font-size:11px;color:var(--muted)}
+    .zip-info{font-size:11px;color:#a9caff;padding:3px 9px}
+    .cad-edit{display:block;margin:7px 0 0 auto;padding:3px 8px;font-size:11px}
+    .stop-button{margin-left:5px;background:#572f35;border-color:#84434c}
+    .lsp-mode-overlay{position:fixed;inset:0;background:#000a;z-index:300;display:flex;align-items:center;justify-content:center;padding:14px}
+    .lsp-mode-box{background:#171d27;border:1px solid #344b69;border-radius:12px;max-width:520px;width:100%;max-height:92vh;overflow:auto;padding:16px;box-shadow:0 12px 40px #000a}
+    .lsp-mode-box h3{margin:0 0 6px;font-size:15px}
+    .lsp-mode-box p{margin:0 0 10px;color:var(--muted);font-size:12px}
+    .lsp-mode-box button.opt{display:block;width:100%;text-align:left;margin:0 0 9px;padding:10px 12px;line-height:1.45}
+    .lsp-mode-box button.opt b{display:block;font-size:13px}
+    .lsp-mode-box button.opt small{display:block;color:var(--muted);font-size:11px;margin-top:2px}
+    .lsp-mode-box button.opt:disabled{opacity:.5;cursor:not-allowed}
+    .lsp-mode-box button.opt.rec{border-color:#3979c1;background:#1c2c44}
+    .pinned-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 9px;margin:0 0 7px;border:1px solid #3a5271;border-radius:8px;background:#172335;color:#cbdaf0;font-size:12px}
+    .pinned-bar[hidden]{display:none}
+    .pinned-bar label{display:flex;align-items:center;gap:6px;flex:1;min-width:200px;cursor:pointer}
+    .pinned-bar button{padding:3px 8px;font-size:11px}
+    .reply-fab{position:fixed;z-index:250;padding:6px 12px;font-size:13px;background:#285e9e;border-color:#3979c1;border-radius:20px;box-shadow:0 4px 16px #0009}
+    .reply-fab[hidden]{display:none}
+    .reply-bar{display:flex;align-items:flex-start;gap:8px;padding:7px 9px;margin:0 0 7px;border:1px solid #3a5271;border-left:3px solid #6b8fc7;border-radius:8px;background:#172335;color:#cbdaf0;font-size:12px}
+    .reply-bar[hidden]{display:none}
+    .reply-bar span{flex:1;white-space:pre-wrap;overflow-wrap:anywhere;max-height:4.6em;overflow:auto}
+    .reply-bar button{padding:3px 8px;font-size:11px}
+    .bg-note{display:none;margin:0 0 6px;font-size:11px;color:#8da2bc;animation:cadpulse 1.6s ease-in-out infinite}
+    .bg-note.on{display:block}
+    .lb-overlay{position:fixed;inset:0;background:#000d;z-index:400;display:flex;align-items:center;justify-content:center;padding:12px;cursor:zoom-out}
+    .lb-overlay img{max-width:100%;max-height:100%;object-fit:contain;border-radius:8px;box-shadow:0 8px 40px #000}
+    .lb-overlay .lb-x{position:absolute;top:10px;right:12px;padding:6px 12px;font-size:15px}
+    .lb-overlay .lb-cap{position:absolute;bottom:10px;left:0;right:0;text-align:center;color:#cbd6e6;font-size:12px}
+    .result-modal{position:fixed;inset:0;background:#000a;z-index:300;display:flex;align-items:center;justify-content:center;padding:14px}
+    .result-modal .rm-box{background:#171d27;border:1px solid #344b69;border-radius:12px;max-width:760px;width:100%;max-height:90vh;overflow:auto;padding:14px}
+    .result-modal pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#111822;border-radius:8px;padding:10px;max-height:55vh;overflow:auto}
+    @media(max-width:600px){.model-modes{padding:6px;gap:4px;flex-wrap:wrap}.model-modes button{padding:5px 7px}.model-modes small{font-size:8px}}
+  `;
+  document.head.append(style);
+
+  const header = document.querySelector(".top");
+  const modeBar = document.createElement("div");
+  modeBar.className = "model-modes";
+  modeBar.setAttribute("aria-label", "Chọn độ phức tạp của model");
+  modeBar.append(document.createTextNode("Model phù hợp:"));
+  const modeButtons = {};
+  for (const [tier, label] of [["simple", "Đơn giản"], ["complex", "Phức tạp"]]) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.tier = tier;
+    button.textContent = label;
+    const modelName = document.createElement("small");
+    button.append(modelName);
+    button.onclick = () => {
+      const model = tiers[$("provider").value]?.[tier];
+      if (!model || ![...$("model").options].some(option => option.value === model)) {
+        toast("Model gợi ý không có trong danh sách hiện tại của nhà cung cấp.");
+        return;
+      }
+      $("model").value = model;
+      $("model").dispatchEvent(new Event("change"));
+      updateModes();
+    };
+    modeButtons[tier] = { button, modelName };
+    modeBar.append(button);
+  }
+  header.after(modeBar);
+
+  // ---- Kiểu trả lời: Giải thích (ngắn, tiết kiệm token) / Viết code ----
+  const answerSep = document.createElement("span");
+  answerSep.textContent = "·";
+  answerSep.style.margin = "0 4px";
+  modeBar.append(answerSep, document.createTextNode("Kiểu trả lời:"));
+  const answerButtons = {};
+  const readMode = () => { try { return localStorage.getItem("answerMode") === "code" ? "code" : "explain"; } catch { return "explain"; } };
+  window.CAD_MODE = readMode();
+  function updateAnswerModes() {
+    for (const [key, button] of Object.entries(answerButtons)) button.classList.toggle("active", window.CAD_MODE === key);
+  }
+  for (const [key, label, hint, sub] of [
+    ["explain", "💬 Giải thích", "AI trả lời ngắn, dễ hiểu, không dán lại code dài (tiết kiệm token)", "ngắn · dễ hiểu"],
+    ["code", "🛠 Viết code", "AI viết code đầy đủ và đưa vào khung Code Editor", "code đầy đủ"]
+  ]) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.title = hint;
+    button.textContent = label;
+    const small = document.createElement("small");
+    small.textContent = sub;
+    button.append(small);
+    button.onclick = () => {
+      window.CAD_MODE = key;
+      try { localStorage.setItem("answerMode", key); } catch {}
+      updateAnswerModes();
+      toast(key === "explain" ? "Chế độ Giải thích: AI trả lời ngắn gọn, dễ hiểu, hạn chế code." : "Chế độ Viết code: AI viết code đầy đủ.");
+    };
+    answerButtons[key] = button;
+    modeBar.append(button);
+  }
+  updateAnswerModes();
+
+  function updateModes() {
+    const provider = $("provider").value;
+    for (const [tier, entry] of Object.entries(modeButtons)) {
+      const model = tiers[provider]?.[tier] || "";
+      const available = !!model && [...$("model").options].some(option => option.value === model);
+      entry.modelName.textContent = model || "chưa có model";
+      entry.button.disabled = !available;
+      entry.button.title = available ? "Chuyển nhanh sang " + model : "Model này không có trong danh sách model hiện tại";
+      entry.button.classList.toggle("active", $("model").value === model);
+    }
+  }
+  new MutationObserver(updateModes).observe($("model"), { childList: true });
+  $("provider").addEventListener("change", updateModes);
+  $("model").addEventListener("change", updateModes);
+  updateModes();
+
+  const stopButton = document.createElement("button");
+  stopButton.type = "button";
+  stopButton.className = "stop-button";
+  stopButton.textContent = "Dừng ■";
+  stopButton.hidden = true;
+  $("send").before(stopButton);
+
+  const editBanner = document.createElement("div");
+  editBanner.className = "edit-banner";
+  editBanner.hidden = true;
+  const editLabel = document.createElement("span");
+  const cancelEdit = document.createElement("button");
+  cancelEdit.type = "button";
+  cancelEdit.textContent = "Hủy sửa";
+  editBanner.append(editLabel, cancelEdit);
+  $("prompt").before(editBanner);
+
+  const analysisStatus = document.createElement("div");
+  analysisStatus.className = "analysis-status";
+  analysisStatus.hidden = true;
+  analysisStatus.setAttribute("role", "status");
+  analysisStatus.setAttribute("aria-live", "polite");
+  $("prompt").before(analysisStatus);
+  const autoTextFileBanner = document.createElement("div");
+  autoTextFileBanner.className = "auto-text-file";
+  autoTextFileBanner.hidden = true;
+  $("prompt").before(autoTextFileBanner);
+
+  // ---- Tệp được giữ kèm cho các câu hỏi tiếp theo ----
+  const pinnedBar = document.createElement("div");
+  pinnedBar.className = "pinned-bar";
+  pinnedBar.hidden = true;
+  $("prompt").before(pinnedBar);
+  let pinned = null; // { cid, files:[{name,text}], on }
+  const PIN_MAX_CHARS = 450000;
+  function renderPinned() {
+    pinnedBar.replaceChildren();
+    if (!pinned) { pinnedBar.hidden = true; return; }
+    const chars = pinned.files.reduce((n, f) => n + f.text.length, 0);
+    const label = document.createElement("label");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = pinned.on;
+    box.onchange = () => { pinned.on = box.checked; renderPinned(); };
+    const names = pinned.files.map(f => f.name).join(", ");
+    label.append(box, document.createTextNode(" 📌 Kèm lại tệp " + names + " (" + chars.toLocaleString("vi-VN") +
+      " ký tự ≈ " + Math.ceil(chars / 3.5).toLocaleString("vi-VN") + " tokens) ở mỗi tin nhắn tiếp theo" +
+      (pinned.on ? "" : " — đang tắt")));
+    label.title = "AI chỉ nhìn thấy tệp ở lượt nó được gửi kèm. Bật mục này để AI luôn thấy tệp khi bạn hỏi tiếp (tốn token mỗi lượt).";
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.textContent = "Gỡ";
+    remove.onclick = () => { pinned = null; renderPinned(); };
+    pinnedBar.append(label, remove);
+    pinnedBar.hidden = false;
+  }
+  setInterval(() => {
+    if (pinned && pinned.cid !== currentId) { pinned = null; renderPinned(); }
+  }, 600);
+  function updatePinnedAfterSend(body) {
+    const files = (Array.isArray(body.textFiles) ? body.textFiles : [])
+      .filter(f => typeof f?.text === "string" && !(autoTextFile && f.name === autoTextFile.name))
+      .map(f => ({ name: f.name, text: f.text }));
+    if (!files.length) return;
+    const chars = files.reduce((n, f) => n + f.text.length, 0);
+    if (chars > PIN_MAX_CHARS) {
+      pinned = null;
+      renderPinned();
+      toast("Tệp quá lớn để tự kèm lại cho các câu hỏi sau (" + chars.toLocaleString("vi-VN") +
+        " ký tự). AI chỉ thấy tệp ở lượt này; muốn hỏi tiếp về tệp, hãy đính kèm lại.");
+      return;
+    }
+    pinned = { cid: body.conversationId, files, on: pinned && pinned.cid === body.conversationId ? pinned.on : true };
+    renderPinned();
+  }
+
+  let visibleMessages = [];
+  let visibleIndex = 0;
+  let activeEdit = null;
+  let activeController = null;
+  let stopRequested = false;
+  let chunkTaskActive = false;
+  let lastChatResponse = null;
+  let autoTextFile = null;
+  const autoTextThreshold = 20000;
+  const autoTextMaxChars = 3000000;
+  let dropboxConnected = false;
+  let saveFilesForCurrentSend = [];
+  let zipTextFilesForCurrentSend = [];
+
+  const sideFooter = document.querySelector(".sidefoot");
+  const dropboxButton = document.createElement("button");
+  dropboxButton.type = "button";
+  dropboxButton.className = "dropbox-link";
+  dropboxButton.textContent = "Kết nối Dropbox";
+  const dropboxDisconnectButton = document.createElement("button");
+  dropboxDisconnectButton.type = "button";
+  dropboxDisconnectButton.className = "dropbox-disconnect";
+  dropboxDisconnectButton.textContent = "Ngắt kết nối Dropbox";
+  dropboxDisconnectButton.hidden = true;
+  const dropboxState = document.createElement("div");
+  dropboxState.className = "dropbox-state";
+  dropboxState.textContent = "Đăng nhập Dropbox để đồng bộ lịch sử trên các thiết bị.";
+  sideFooter.prepend(dropboxState, dropboxDisconnectButton, dropboxButton);
+
+  function updateDropboxState(connected, message) {
+    dropboxConnected = connected;
+    dropboxButton.textContent = connected ? "Đồng bộ Dropbox" : "Kết nối Dropbox";
+    dropboxDisconnectButton.hidden = !connected;
+    dropboxState.textContent = message;
+  }
+
+  async function syncAllDropboxHistory() {
+    updateDropboxState(true, "Đang nhập lịch sử từ Dropbox…");
+    const imported = await api("/api/dropbox/import", { method: "POST", body: "{}" });
+    await loadHistory();
+    const history = await api("/api/history");
+    let saved = 0;
+    for (const conversation of history.conversations || []) {
+      updateDropboxState(true, "Đang đồng bộ lịch sử (" + (saved + 1) + "/" +
+        history.conversations.length + ")…");
+      await syncConversationToDropbox(conversation.id);
+      saved++;
+    }
+    await loadHistory();
+    updateDropboxState(true, "Dropbox đã đồng bộ · " + imported.imported + " bản chat đã nhập/cập nhật.");
+    toast("Đã đồng bộ Dropbox (" + imported.imported + " cuộc trò chuyện được nhập)." +
+      (imported.errors?.length ? " Có " + imported.errors.length + " mục cần kiểm tra." : ""));
+    if (imported.errors?.length) toast("Dropbox: " + imported.errors.slice(0, 3).join(" · "));
+  }
+
+  function randomOAuthValue(byteCount) {
+    const bytes = crypto.getRandomValues(new Uint8Array(byteCount));
+    return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  }
+
+  async function startDropboxOAuth() {
+    const state = randomOAuthValue(32);
+    const verifier = randomOAuthValue(32);
+    const result = await api("/api/dropbox/connect", {
+      method: "POST",
+      body: JSON.stringify({ state, verifier })
+    });
+    sessionStorage.setItem("cadDropboxOAuth", JSON.stringify({ state, verifier }));
+    location.assign(result.authorization_url);
+  }
+
+  dropboxButton.onclick = async () => {
+    try {
+      if (!dropboxConnected) {
+        await startDropboxOAuth();
+        return;
+      }
+      await syncAllDropboxHistory();
+    } catch (error) {
+      toast(error?.message || "Không kết nối được Dropbox.");
+    }
+  };
+  dropboxDisconnectButton.onclick = async () => {
+    try {
+      const result = await api("/api/dropbox/disconnect", { method: "POST", body: "{}" });
+      updateDropboxState(false, "Dropbox đã ngắt kết nối khỏi ứng dụng.");
+      toast(result.revoked
+        ? "Đã ngắt kết nối và thu hồi quyền Dropbox."
+        : "Đã xóa kết nối cục bộ. Hãy thu hồi CAD AI trong Dropbox Connected Apps nếu cần.");
+    } catch (error) {
+      toast(error?.message || "Không ngắt được kết nối Dropbox.");
+    }
+  };
+
+  async function initDropbox() {
+    const params = new URLSearchParams(location.search);
+    const callbackResult = params.get("dropbox");
+    const callbackReason = params.get("reason");
+    if (callbackResult) {
+      history.replaceState(null, "", location.pathname + location.hash);
+      if (callbackResult === "error") {
+        const reasons = {
+          authorization_denied: "Dropbox chưa cấp quyền cho ứng dụng.",
+          callback_parameters_missing: "Dropbox callback thiếu thông tin; hãy thử kết nối lại.",
+          oauth_state_not_found: "Phiên kết nối đã mất. Hãy thử lại từ cùng trình duyệt.",
+          oauth_state_expired: "Phiên kết nối đã hết hạn. Hãy bấm kết nối lại.",
+          worker_secrets_missing: "Worker chưa nhận đủ ba Dropbox secrets.",
+          token_exchange_invalid_grant: "Mã OAuth không hợp lệ/hết hạn hoặc redirect URI, PKCE verifier không khớp. Hãy thử lại; nếu lặp lại, kiểm tra redirect URI và App Secret.",
+          token_exchange_invalid_client: "App Key hoặc App Secret không khớp với Dropbox App.",
+          token_exchange_unauthorized_client: "Dropbox App chưa cho phép luồng OAuth này; kiểm tra App Console và loại quyền App Folder.",
+          refresh_token_missing: "Dropbox không trả refresh token. Hãy thu hồi app trong Dropbox Connected Apps rồi kết nối lại."
+        };
+        toast(reasons[callbackReason] || ("Dropbox callback lỗi (" +
+          (callbackReason || "không rõ nguyên nhân") + "). Hãy gửi mã này để kiểm tra."));
+      }
+    }
+    try {
+      const status = await api("/api/dropbox/status");
+      if (!status.configured) {
+        updateDropboxState(false, "Dropbox OAuth chưa được cấu hình trên máy chủ.");
+        return;
+      }
+      if (!status.connected) {
+        updateDropboxState(false, "Chưa kết nối Dropbox.");
+        return;
+      }
+      updateDropboxState(true, status.account_email
+        ? "Đã kết nối Dropbox: " + status.account_email
+        : "Đã kết nối Dropbox.");
+      if (callbackResult === "connected") await syncAllDropboxHistory();
+    } catch (error) {
+      updateDropboxState(false, "Không kiểm tra được Dropbox: " + (error?.message || "lỗi không xác định"));
+    } finally {
+      sessionStorage.removeItem("cadDropboxOAuth");
+    }
+  }
+
+  const safeFileName = value => String(value || "tep").replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/[. ]+$/g, "").slice(0, 100) || "tep";
+
+  function splitLispSource(source, maxChunkChars = 18000) {
+    const lines = source.match(/[^\n]*\n|[^\n]+$/g) || [];
+    const units = [];
+    let current = "", depth = 0, inString = false, hasForm = false;
+    for (const line of lines) {
+      current += line;
+      for (let i = 0; i < line.length; i++) {
+        const char = line[i];
+        if (inString) {
+          if (char === "\\") i++;
+          else if (char === '"') inString = false;
+        } else if (char === ";") {
+          break;
+        } else if (char === '"') {
+          inString = true;
+        } else if (char === "(") {
+          depth++;
+          hasForm = true;
+        } else if (char === ")") {
+          depth--;
+          if (depth < 0) throw new Error("Không thể chia an toàn file AutoLISP: có dấu ngoặc đóng thừa.");
+        }
+      }
+      if (depth === 0 && !inString && hasForm) {
+        units.push(current);
+        current = "";
+        hasForm = false;
+      }
+    }
+    if (depth !== 0 || inString)
+      throw new Error("Không thể chia file an toàn vì ngoặc hoặc chuỗi trong .lsp chưa khép kín. Hãy kiểm tra file trước.");
+    if (current.trim()) units.push(current);
+    if (!units.length) throw new Error("Không tìm thấy các biểu thức AutoLISP có thể chia trong file.");
+
+    const chunks = [];
+    let chunk = "";
+    for (const unit of units) {
+      if (unit.length > 60000)
+        throw new Error("Có một hàm/biểu thức dài hơn 60.000 ký tự nên không thể chia an toàn; hãy chọn riêng hàm đó.");
+      if (chunk && chunk.length + unit.length > maxChunkChars) {
+        chunks.push(chunk);
+        chunk = "";
+      }
+      chunk += unit;
+    }
+    if (chunk) chunks.push(chunk);
+    if (chunks.length > 120)
+      throw new Error("File cần hơn 120 phần để xử lý tự động. Hãy chọn các hàm cần sửa để hạn chế token.");
+    return chunks;
+  }
+
+  function lispCodeFromReply(reply, partNumber) {
+    const blocks = [...reply.matchAll(/```(?:autolisp|lisp)?[ \t]*\r?\n([\s\S]*?)```/gi)];
+    let code = blocks.sort((a, b) => b[1].length - a[1].length)[0]?.[1]?.trim();
+    if (!code && /^\s*(?:\(|;)/.test(reply)) code = reply.trim();
+    if (!code) throw new Error("AI không trả lại khối code cho phần " + partNumber + "; đã dừng để tránh ghép thiếu file.");
+    if (typeof window.checkParens === "function") {
+      const check = window.checkParens(code);
+      if (check.unclosedString || check.extraClose || check.depth !== 0)
+        throw new Error("Code phần " + partNumber + " bị lệch ngoặc sau khi AI sửa; đã dừng, chưa ghép file.");
+    }
+    return code.replace(/\s+$/, "") + "\n";
+  }
+
+  function chooseLargeLispMode(info) {
+    return new Promise(resolve => {
+      const overlay = document.createElement("div");
+      overlay.className = "lsp-mode-overlay";
+      const box = document.createElement("div");
+      box.className = "lsp-mode-box";
+      box.setAttribute("role", "dialog");
+      box.setAttribute("aria-modal", "true");
+      const title = document.createElement("h3");
+      title.textContent = "File lớn: " + info.fileName;
+      const intro = document.createElement("p");
+      intro.textContent = info.chars.toLocaleString("vi-VN") + " ký tự (≈ " + info.tokens.toLocaleString("vi-VN") +
+        " tokens). Chọn cách gửi cho AI:";
+      const onKey = event => { if (event.key === "Escape") { event.stopPropagation(); finish(null); } };
+      const finish = value => { document.removeEventListener("keydown", onKey, true); overlay.remove(); resolve(value); };
+      const mk = (cls, head, sub, enabled, reason, value) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "opt " + cls;
+        const b = document.createElement("b");
+        b.textContent = head;
+        const small = document.createElement("small");
+        small.textContent = enabled ? sub : reason;
+        button.append(b, small);
+        button.disabled = !enabled;
+        button.onclick = () => finish(value);
+        return button;
+      };
+      const whole = mk("rec", "📖 Gửi nguyên file một lần (để hỏi, đọc, phân tích, sửa một hàm)",
+        "1 lượt gọi · AI nhìn thấy toàn bộ file · khoảng " + info.tokens.toLocaleString("vi-VN") + " tokens đầu vào · câu trả lời ngắn",
+        info.wholeOk, "File vượt khoảng 250.000 tokens nên không gửi nguyên một lần được. Hãy chọn các hàm cần xem hoặc dùng cách chia từng phần.", "whole");
+      const chunks = mk("", "🧩 Sửa rồi ghép lại toàn bộ file theo từng phần",
+        info.chunkCount + " lượt gọi tuần tự · khoảng " + (info.chunkIn || 0).toLocaleString("vi-VN") + " tokens vào + " +
+        (info.chunkOut || 0).toLocaleString("vi-VN") + " tokens ra · AI trả lại code đầy đủ từng phần, hệ thống ghép lại (không phù hợp cho câu hỏi chỉ để đọc)",
+        info.chunkCount > 1, info.chunkReason || "Không chia được file này.", "chunks");
+      const cancel = document.createElement("button");
+      cancel.type = "button";
+      cancel.textContent = "Hủy";
+      cancel.onclick = () => finish(null);
+      overlay.addEventListener("click", event => { if (event.target === overlay) finish(null); });
+      box.append(title, intro, whole, chunks, cancel);
+      overlay.append(box);
+      document.body.append(overlay);
+      document.addEventListener("keydown", onKey, true);
+      (info.wholeOk ? whole : chunks).focus?.();
+    });
+  }
+
+  async function processLargeLisp(body, signal) {
+    const plan = window.CAD_LARGE_FILE_PLAN;
+    if (!plan || !Array.isArray(plan.chunks) || !plan.chunks.length)
+      throw new Error("Không tìm thấy dữ liệu các phần của file lớn.");
+    if (!plan.confirmed && !window.confirm(plan.confirmText))
+      throw new DOMException("Đã hủy gửi file lớn theo lựa chọn của bạn.", "AbortError");
+    chunkTaskActive = true;
+    const codeParts = [];
+    const usage = { input_tokens: 0, output_tokens: 0, total_tokens: 0, cost_usd: 0 };
+    let actualModel = body.model || "";
+    let costKnown = true;
+    try {
+      for (let i = 0; i < plan.chunks.length; i++) {
+        if (signal?.aborted) throw new DOMException("Đã dừng xử lý file lớn.", "AbortError");
+        analysisStatus.hidden = false;
+        analysisStatus.textContent = "Đang xử lý phần " + (i + 1) + "/" + plan.chunks.length +
+          " của " + plan.fileName + "…";
+        const instruction = [
+          body.message || "Hãy đọc và kiểm tra file AutoLISP.",
+          "Bạn đang xử lý phần " + (i + 1) + " trên " + plan.chunks.length + " của file " + plan.fileName + ".",
+          "Danh sách hàm defun trong toàn file để tham chiếu: " + plan.symbolList,
+          "Thực hiện yêu cầu trên phần code này. Giữ nguyên các chức năng và dòng không liên quan.",
+          "Trả lại TOÀN BỘ code đã xử lý của riêng phần này trong đúng một khối ```lisp ... ```. Không rút gọn, không dùng dấu ..., không thêm giải thích bên trong khối."
+        ].join("\n\n");
+        const chunkBody = {
+          provider: body.provider,
+          model: body.model,
+          conversationId: body.conversationId,
+          message: instruction,
+          history: [],
+          persist: false,
+          textFiles: [{
+            name: plan.fileName + " (phần " + (i + 1) + "-" + plan.chunks.length + ")",
+            text: plan.chunks[i]
+          }]
+        };
+        const response = await originalFetch("/api/chat", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(chunkBody),
+          signal
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error("Phần " + (i + 1) + "/" + plan.chunks.length + ": " +
+          (result.error || "API trả HTTP " + response.status));
+        if (result.truncated) throw new Error("Câu trả lời phần " + (i + 1) + " bị cắt do giới hạn model; đã dừng, chưa ghép file.");
+        codeParts.push(lispCodeFromReply(String(result.reply || ""), i + 1));
+        actualModel = result.model || actualModel;
+        if (result.usage) {
+          usage.input_tokens += Number(result.usage.input_tokens) || 0;
+          usage.output_tokens += Number(result.usage.output_tokens) || 0;
+          usage.total_tokens += Number(result.usage.total_tokens) || 0;
+          if (result.usage.cost_usd != null) usage.cost_usd += Number(result.usage.cost_usd) || 0;
+          else costKnown = false;
+        } else costKnown = false;
+      }
+    } finally {
+      chunkTaskActive = false;
+    }
+
+    const output = codeParts.join("");
+    if (!costKnown) usage.cost_usd = null;
+    if (typeof window.checkParens === "function") {
+      const check = window.checkParens(output);
+      if (check.unclosedString || check.extraClose || check.depth !== 0)
+        throw new Error("File ghép sau xử lý bị lệch ngoặc; không đưa code vào editor.");
+    }
+    const summary = "Đã xử lý và ghép " + plan.chunks.length + " phần của " + plan.fileName +
+      ". Code hoàn chỉnh đã được đưa vào Code Editor; bấm “Tải .LSP” để lưu file.";
+    let messageIds = null;
+    if (body.persist) {
+      const saved = await originalFetch("/api/history/record-large", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          conversationId: body.conversationId,
+          provider: body.provider,
+          model: actualModel,
+          userContent: plan.historyContent,
+          assistantContent: summary
+        }),
+        signal
+      });
+      const savedData = await saved.json().catch(() => ({}));
+      if (!saved.ok) throw new Error(savedData.error || "Không lưu được kết quả vào lịch sử.");
+      messageIds = savedData.messages || null;
+    }
+    return new Response(JSON.stringify({
+      reply: summary,
+      model: actualModel,
+      usage,
+      truncated: false,
+      persisted: !!body.persist,
+      messages: messageIds,
+      chunkedCode: output,
+      chunkCount: plan.chunks.length,
+      usd_vnd: Number(body.usd_vnd) || undefined
+    }), { status: 200, headers: { "content-type": "application/json; charset=utf-8" } });
+  }
+
+  async function syncConversationToDropbox(conversationId, attachedFiles = [], responseIds = null) {
+    if (!dropboxConnected) return false;
+    const result = await api("/api/history/" + conversationId);
+    if (!result.conversation) throw new Error("Không tìm thấy hội thoại cần sao lưu.");
+    const form = new FormData();
+    form.set("conversationId", conversationId);
+    const specs = [];
+    for (const file of attachedFiles) {
+      if (!(file.blob instanceof Blob)) continue;
+      const messageId = file.messageId || responseIds?.user_id;
+      if (!messageId) continue;
+      const index = specs.length;
+      const savedName = safeFileName(file.savedName || file.name);
+      specs.push({
+        message_id: messageId,
+        name: file.relativePath || file.name || savedName,
+        saved_name: savedName
+      });
+      form.append("file_" + index, file.blob, savedName);
+    }
+    form.set("attachments", JSON.stringify(specs));
+    const response = await fetch("/api/dropbox/sync", { method: "POST", body: form });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || "Không đồng bộ được Dropbox (HTTP " + response.status + ").");
+    return { saved: true };
+  }
+
+  function filesForDropbox(attachments, responseIds) {
+    const folderId = responseIds?.user_id || "chua_luu";
+    return attachments.filter(item => item.sourceFile instanceof Blob).map((item, index) => ({
+      messageId: folderId,
+      name: item.name || item.sourceFile.name,
+      relativePath: item.archivePath || item.name,
+      savedName: String(index + 1).padStart(2, "0") + "_" + safeFileName(item.archivePath || item.sourceFile.name),
+      blob: item.sourceFile
+    }));
+  }
+
+  const originalAddOne = addOne;
+  addOne = async file => {
+    if (!/\.zip$/i.test(file.name || "")) {
+      const before = new Set(ATT);
+      await originalAddOne(file);
+      const added = ATT.filter(item => !before.has(item));
+      if (added.length) added[added.length - 1].sourceFile = file;
+      return;
+    }
+
+    if (file.size > 50 * 1024 * 1024) throw new Error("ZIP lớn hơn 50 MB; hãy chia nhỏ tệp.");
+    if (ATT.length >= MAX_ATT) throw new Error("tối đa " + MAX_ATT + " tệp mỗi lần gửi");
+    const originalCount = ATT.length;
+    try {
+      const archive = await unzip(await file.arrayBuffer());
+      const paths = archive.names.filter(name => !name.endsWith("/") && !name.startsWith("/") &&
+        !name.split("/").includes(".."));
+      if (paths.length > 500) throw new Error("ZIP có quá 500 mục; hãy chia nhỏ tệp.");
+      const totalSize = paths.reduce((sum, name) => sum + (archive.files[name]?.usize || 0), 0);
+      if (totalSize > 100 * 1024 * 1024) throw new Error("Tổng dung lượng giải nén vượt quá 100 MB.");
+
+      const relevant = paths.filter(name => TEXT_EXT.test(name) || OFFICE_EXT.test(name) ||
+        /\.(png|jpe?g|webp|gif|bmp)$/i.test(name));
+      if (!relevant.length) throw new Error("ZIP không có tệp văn bản, mã nguồn, tài liệu Office hoặc ảnh được hỗ trợ.");
+      const allowed = relevant.slice(0, Math.max(0, MAX_ATT - ATT.length - 1));
+      if (!allowed.length) throw new Error("Không còn chỗ đính kèm để giải nén ZIP; bỏ bớt tệp rồi thử lại.");
+
+      ATT.push({
+        id: uid(), kind: "text", name: file.name + " (ZIP gốc)", text: "Đã gửi riêng các tệp phù hợp được giải nén từ ZIP.",
+        size: file.size, sourceFile: file, isLisp: false
+      });
+      let totalText = 0;
+      for (const path of allowed) {
+        const info = archive.files[path];
+        if (info.usize > 25 * 1024 * 1024) continue;
+        const bytes = await archive.read(path);
+        const child = new File([bytes], path.split("/").pop(), { type: /\.(png)$/i.test(path) ? "image/png" : /\.(jpe?g)$/i.test(path) ? "image/jpeg" : /\.(gif)$/i.test(path) ? "image/gif" : /\.(webp)$/i.test(path) ? "image/webp" : "" });
+        const before = new Set(ATT);
+        await originalAddOne(child);
+        const added = ATT.filter(item => !before.has(item));
+        if (!added.length) continue;
+        const item = added[added.length - 1];
+        item.sourceFile = child;
+        item.archivePath = path;
+        item.name = file.name + " > " + path;
+        if (item.kind === "text") {
+          totalText += item.text.length;
+          if (totalText > autoTextMaxChars) throw new Error("Văn bản trong ZIP vượt 3.000.000 ký tự; hãy chia nhỏ ZIP.");
+          item.zipEntry = true;
+          item.contentForAI = item.text;
+          item.text = "[Đã trích xuất từ " + file.name + "; nội dung được gửi riêng cho AI.]";
+        }
+      }
+      if (ATT.length === originalCount + 1) throw new Error("Không giải nén được mục nào trong ZIP.");
+      const marker = ATT.find(item => item.name === file.name + " (ZIP gốc)");
+      if (marker) marker.text = "Đã giải nén " + (ATT.length - originalCount - 1) +
+        " tệp để gửi; ZIP gốc được giữ trong thư mục Dropbox." +
+        (relevant.length > allowed.length ? " Chỉ lấy " + allowed.length + "/" + relevant.length + " mục được hỗ trợ do giới hạn tệp mỗi lần gửi." : "");
+      if (relevant.length > allowed.length) {
+        toast("ZIP có " + relevant.length + " mục phù hợp; chỉ gửi " + allowed.length +
+          " mục đầu tiên mỗi lần. Chia nhỏ ZIP để gửi các mục còn lại.");
+      }
+    } catch (error) {
+      ATT.splice(originalCount);
+      throw error;
+    }
+  };
+
+  const originalOpenChat = openChat;
+  openChat = async id => {
+    await originalOpenChat(id);
+    if (dropboxConnected) {
+      try { await syncConversationToDropbox(id); }
+      catch (error) { toast("Không sao lưu được hội thoại vào Dropbox: " + error.message); }
+    }
+  };
+
+  initDropbox();
+
+  function showAutoTextFile() {
+    autoTextFileBanner.replaceChildren();
+    autoTextFileBanner.hidden = !autoTextFile;
+    if (!autoTextFile) return;
+    const label = document.createElement("span");
+    label.textContent = (autoTextFile.sent ? "Đã gửi " : "Đã đóng gói ") + autoTextFile.name + " · " +
+      autoTextFile.text.length.toLocaleString("vi-VN") + " ký tự" +
+      (dropboxConnected ? " (Dropbox sẽ sao lưu)" : " (chưa kết nối Dropbox)");
+    const download = document.createElement("a");
+    download.href = autoTextFile.url;
+    download.download = autoTextFile.name;
+    download.textContent = "Tải tệp .txt";
+    const restore = document.createElement("button");
+    restore.type = "button";
+    restore.textContent = "Khôi phục vào khung chat";
+    restore.disabled = !!activeController;
+    restore.onclick = () => {
+      if (activeController || !autoTextFile) return;
+      $("prompt").value = autoTextFile.original;
+      URL.revokeObjectURL(autoTextFile.url);
+      autoTextFile = null;
+      showAutoTextFile();
+      $("prompt").focus();
+    };
+    autoTextFileBanner.append(label, download, restore);
+  }
+  const originalBubble = bubble;
+  bubble = function (role, content, stamp, note, images, files) {
+    const element = originalBubble(role, content, stamp, note, images, files);
+    const index = visibleIndex++;
+    element.dataset.cadIndex = String(index);
+    visibleMessages[index] = { role, content, id: null };
+    if (role === "user") {
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.className = "cad-edit";
+      edit.textContent = "Sửa";
+      edit.setAttribute("aria-label", "Sửa tin nhắn này");
+      element.append(edit);
+    }
+    return element;
+  };
+
+  const originalRenderMessages = renderMessages;
+  renderMessages = function (rows) {
+    visibleMessages = [];
+    visibleIndex = 0;
+    originalRenderMessages(rows);
+    const bubbles = $("messages").querySelectorAll(".bubble:not(.pending)");
+    rows.forEach((message, index) => {
+      const bubbleElement = bubbles[index];
+      if (bubbleElement) bubbleElement.dataset.cadMessageId = message.id || "";
+      if (visibleMessages[index]) visibleMessages[index].id = message.id || null;
+    });
+    localMessages = rows.map(message => ({
+      role: message.role,
+      content: message.content,
+      id: message.id,
+      created_at: message.created_at
+    }));
+  };
+
+  function beginEdit(index) {
+    if (activeController) {
+      toast("Hãy dừng phản hồi hiện tại trước khi sửa tin nhắn.");
+      return;
+    }
+    const message = visibleMessages[index];
+    if (!message || message.role !== "user") return;
+    activeEdit = { index, id: message.id, content: message.content };
+    $("prompt").value = message.content;
+    editLabel.textContent = "Đang sửa tin nhắn cũ. Nội dung file dạng văn bản được giữ; ảnh cần đính kèm lại.";
+    editBanner.hidden = false;
+    $("prompt").focus();
+    $("prompt").scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+
+  $("messages").addEventListener("click", event => {
+    const button = event.target.closest(".cad-edit");
+    if (!button) return;
+    event.preventDefault();
+    event.stopPropagation();
+    beginEdit(Number(button.closest(".bubble").dataset.cadIndex));
+  });
+
+  function clearEdit() {
+    activeEdit = null;
+    editBanner.hidden = true;
+  }
+  cancelEdit.onclick = () => {
+    $("prompt").value = "";
+    clearEdit();
+    $("prompt").focus();
+  };
+
+  const originalFetch = window.fetch.bind(window);
+  const dropboxAttachmentIds = new Set();
+  document.addEventListener("click", event => {
+    const link = event.target.closest?.('a[href^="/api/attachments/"]');
+    if (!link) return;
+    const attachmentId = decodeURIComponent(link.pathname.split("/").pop() || "");
+    if (!dropboxAttachmentIds.has(attachmentId)) return;
+    event.preventDefault();
+    location.assign("/api/dropbox/files/" + encodeURIComponent(attachmentId));
+  });
+  window.fetch = async (input, init = {}) => {
+    const url = new URL(typeof input === "string" ? input : input.url, location.href);
+    if (init.method !== "POST" && /^\/api\/history\/[a-f0-9-]+$/i.test(url.pathname)) {
+      const response = await originalFetch(input, init);
+      const data = await response.clone().json();
+      for (const message of data.messages || []) {
+        for (const file of message.attachments || []) {
+          if (file.storage === "dropbox") dropboxAttachmentIds.add(String(file.id));
+        }
+      }
+      return response;
+    }
+    if (url.pathname !== "/api/chat") return originalFetch(input, init);
+
+    lastChatResponse = null;
+    let requestInit = init;
+    let sentBody = null;
+    if (activeController) {
+      let body = {};
+      try { body = JSON.parse(init.body || "{}"); } catch {}
+      if (body.largeFilePlan) {
+        const response = await processLargeLisp(body, activeController.signal);
+        lastChatResponse = { ok: response.ok, data: await response.clone().json().catch(() => null) };
+        return response;
+      }
+      if (activeEdit?.id) body.editFromMessageId = activeEdit.id;
+      if (autoTextFile) {
+        body.textFiles = [...(Array.isArray(body.textFiles) ? body.textFiles : []), {
+          name: autoTextFile.name,
+          text: autoTextFile.text
+        }];
+        // v3.4.4: lưu đầy đủ nội dung đã dán vào lịch sử (D1) để máy chủ tự khôi phục cho AI ở mọi lượt sau
+        if (body.persist !== false && typeof body.historyContent === "string" &&
+            !body.historyContent.includes("[Nội dung file " + autoTextFile.name + "]")) {
+          body.historyContent += "\n\n[Nội dung file " + autoTextFile.name + "]\n" + autoTextFile.text;
+        }
+      }
+      if (zipTextFilesForCurrentSend.length) {
+        body.textFiles = [...(Array.isArray(body.textFiles) ? body.textFiles : []), ...zipTextFilesForCurrentSend];
+      }
+      if (pinned && pinned.on && pinned.cid === body.conversationId) {
+        const have = new Set((Array.isArray(body.textFiles) ? body.textFiles : []).map(f => f.name));
+        const extra = pinned.files.filter(f => !have.has(f.name));
+        if (extra.length) body.textFiles = [...extra, ...(Array.isArray(body.textFiles) ? body.textFiles : [])];
+      }
+      body.mode = window.CAD_MODE === "code" ? "code" : "explain";
+      sentBody = body;
+      requestInit = { ...init, body: JSON.stringify(body), signal: activeController.signal };
+    }
+    const response = (BG && sentBody) ? await runBackgroundChat(sentBody, activeController.signal) : await originalFetch(input, requestInit);
+    lastChatResponse = { ok: response.ok, data: await response.clone().json().catch(() => null) };
+    if (response.ok && sentBody) updatePinnedAfterSend(sentBody);
+    return response;
+  };
+
+  const sendButton = $("send");
+  const originalSend = sendButton.onclick;
+  const progressStages = [
+    "Đang đọc yêu cầu và ngữ cảnh hội thoại…",
+    "Đang xác định chức năng và các ràng buộc AutoLISP…",
+    "Đang kiểm tra phương án và chuẩn bị câu trả lời…"
+  ];
+  stopButton.onclick = () => {
+    if (!activeController) return;
+    stopRequested = true;
+    stopButton.disabled = true;
+    activeController.abort("Đã dừng theo yêu cầu.");
+  };
+
+  sendButton.onclick = async function (event) {
+    if (!originalSend) return;
+    if (activeEdit?.id && !$("persist").checked) {
+      toast("Để sửa tin nhắn đã lưu, hãy bật Lưu nội dung chat vào lịch sử.");
+      return;
+    }
+    if (autoTextFile?.sent) {
+      URL.revokeObjectURL(autoTextFile.url);
+      autoTextFile = null;
+      showAutoTextFile();
+    }
+    zipTextFilesForCurrentSend = [];
+    const typed = $("prompt").value.trim();
+    if (!autoTextFile && !activeEdit && typed.length >= autoTextThreshold) {
+      if (typed.length > autoTextMaxChars) {
+        toast("Nội dung dán quá dài để đóng gói tự động (tối đa " +
+          autoTextMaxChars.toLocaleString("vi-VN") + " ký tự). Hãy chia thành nhiều phần.");
+        return;
+      }
+      const name = "Noi_dung_chat_dai.txt";
+      const url = URL.createObjectURL(new Blob([typed], { type: "text/plain;charset=utf-8" }));
+      autoTextFile = { name, text: typed, original: typed, url };
+      $("prompt").value = 'Hãy đọc kỹ tệp "' + name + '" đính kèm và thực hiện đầy đủ yêu cầu trong đó. (Tệp được gửi riêng tới AI; khi bật Lưu nội dung chat, nội dung đầy đủ được lưu vào lịch sử để AI nhớ ở các lượt sau, kể cả khi mở máy khác.)';
+      showAutoTextFile();
+    }
+    const canSend = $("prompt").value.trim() || ATT.length || autoTextFile;
+    if (!canSend) return originalSend.call(this, event);
+    const hasSourceFiles = ATT.some(item => item.sourceFile instanceof Blob);
+    if (hasSourceFiles && $("persist").checked) {
+      if (!dropboxConnected) {
+        toast('Hãy kết nối thư mục "Lich su" trong Dropbox trước khi gửi tệp cần lưu.');
+        return;
+      }
+    }
+
+    const largeLispFiles = ATT.filter(item => item.kind === "text" && item.isLisp && item.text.length > 120000);
+    window.CAD_LARGE_FILE_PLAN = null;
+    if (largeLispFiles.length) {
+      const source = largeLispFiles[0].text;
+      const fileName = largeLispFiles[0].name;
+      const textAtts = ATT.filter(item => item.kind === "text");
+      const totalChars = textAtts.reduce((n, item) => n + item.text.length, 0);
+      const wholeTokens = Math.ceil(totalChars / 3.5);
+      let chunks = null, chunkReason = "";
+      if (largeLispFiles.length !== 1 || textAtts.some(item => item !== largeLispFiles[0])) {
+        chunkReason = "Chia từng phần chỉ nhận một file .lsp/.mnl, không kèm tệp văn bản khác.";
+      } else if (ATT.some(item => item.kind === "image" || item.useMedia)) {
+        chunkReason = "Chia từng phần không dùng khi có ảnh đính kèm (ảnh sẽ lặp ở mọi phần).";
+      } else {
+        try {
+          chunks = splitLispSource(source);
+          if (chunks.length < 2) { chunks = null; chunkReason = "Không thể chia file này thành nhiều hàm/form an toàn."; }
+        } catch (error) { chunkReason = error.message; }
+      }
+      const symbols = [...new Set([...source.matchAll(/\(\s*defun(?:-q)?\s+([^\s()]+)/gi)].map(match => match[1]))].slice(0, 250);
+      const symbolList = symbols.length ? symbols.join(", ") : "(không nhận diện được tên defun)";
+      const chunkIn = chunks ? Math.ceil((source.length + chunks.length * (typed.length + symbolList.length + 900)) / 3.5) : 0;
+      const chunkOut = chunks ? Math.ceil(source.length / 3.5) : 0;
+      const mode = await chooseLargeLispMode({
+        fileName, chars: source.length, tokens: wholeTokens,
+        wholeOk: wholeTokens <= 250000,
+        chunkCount: chunks ? chunks.length : 0, chunkIn, chunkOut, chunkReason
+      });
+      if (!mode) { toast("Đã hủy gửi file lớn. Tệp vẫn được giữ nguyên trong khung đính kèm."); return; }
+      if (mode === "chunks") {
+        const instruction = typed || "Hãy đọc, kiểm tra và giữ nguyên code AutoLISP; chỉ sửa lỗi nếu thấy rõ.";
+        window.CAD_LARGE_FILE_PLAN = {
+          fileName,
+          chunks,
+          symbolList,
+          sourceChars: source.length,
+          confirmed: true,
+          historyContent: instruction + "\n\n[Tệp " + fileName + " sẽ được xử lý thành " + chunks.length + " phần.]",
+          confirmText: ""
+        };
+      }
+    }
+
+    const oldMessages = activeEdit?.id ? localMessages.map(message => ({ ...message })) : null;
+    const oldVisible = activeEdit ? visibleMessages.map(message => ({ ...message })) : null;
+    const oldNodes = activeEdit ? [...$("messages").childNodes].map(node => node.cloneNode(true)) : null;
+    if (activeEdit?.id) localMessages = localMessages.slice(0, activeEdit.index);
+    if (activeEdit) {
+      [...$("messages").querySelectorAll(".bubble:not(.pending)")].forEach(element => {
+        if (Number(element.dataset.cadIndex) >= activeEdit.index) element.remove();
+      });
+      visibleMessages = visibleMessages.slice(0, activeEdit.index);
+      visibleIndex = activeEdit.index;
+    }
+
+    activeController = new AbortController();
+    const responseAttachments = ATT.slice();
+    zipTextFilesForCurrentSend = responseAttachments
+      .filter(item => item.zipEntry && typeof item.contentForAI === "string")
+      .map(item => ({ name: item.name, text: item.contentForAI }));
+    saveFilesForCurrentSend = filesForDropbox(responseAttachments, null);
+    if (autoTextFile && !autoTextFile.sent) {
+      saveFilesForCurrentSend.push({
+        messageId: null,
+        name: autoTextFile.name,
+        relativePath: autoTextFile.name,
+        savedName: safeFileName(autoTextFile.name),
+        blob: new Blob([autoTextFile.text], { type: "text/plain;charset=utf-8" })
+      });
+    }
+    stopRequested = false;
+    lastChatResponse = null;
+    sendStartedAt = Date.now();
+    stopButton.disabled = false;
+    stopButton.hidden = false;
+    analysisStatus.hidden = true;
+    let stage = 0;
+    analysisStatus.textContent = "Tiến độ xử lý: " + progressStages[stage];
+    const progressTimer = setInterval(() => {
+    if (chunkTaskActive) return;
+    stage = (stage + 1) % progressStages.length;
+      analysisStatus.textContent = "Tiến độ xử lý: " + progressStages[stage];
+    }, 3500);
+
+    try {
+      await originalSend.call(this, event);
+      if (lastChatResponse?.ok) {
+        if (typeof lastChatResponse.data?.chunkedCode === "string") {
+          $("code").value = lastChatResponse.data.chunkedCode;
+          $("code").dispatchEvent(new Event("input"));
+          toast("Đã ghép " + lastChatResponse.data.chunkCount +
+            " phần vào Code Editor. Bấm “Tải .LSP” để lưu file hoàn chỉnh.");
+        }
+        const ids = lastChatResponse.data?.messages;
+        if (ids?.user_id && localMessages.length >= 2) {
+          localMessages[localMessages.length - 2].id = ids.user_id;
+          localMessages[localMessages.length - 1].id = ids.assistant_id;
+        }
+        const bubbles = $("messages").querySelectorAll(".bubble:not(.pending)");
+        if (ids?.user_id && bubbles.length >= 2) {
+          bubbles[bubbles.length - 2].dataset.cadMessageId = ids.user_id;
+          bubbles[bubbles.length - 1].dataset.cadMessageId = ids.assistant_id;
+          const userIndex = Number(bubbles[bubbles.length - 2].dataset.cadIndex);
+          if (visibleMessages[userIndex]) visibleMessages[userIndex].id = ids.user_id;
+        }
+        if (activeEdit) clearEdit();
+        if (window.CAD_REPLY) clearReply();
+        notifyDone("CAD AI đã trả lời xong.", (Date.now() - sendStartedAt) / 1000);
+        if (autoTextFile) {
+          autoTextFile.sent = true;
+          showAutoTextFile();
+        }
+        if (dropboxConnected && lastChatResponse.data?.persisted) {
+          try {
+            const ids = lastChatResponse.data?.messages;
+            const saved = await syncConversationToDropbox(currentId, filesForDropbox(responseAttachments, ids)
+              .concat(saveFilesForCurrentSend.filter(file => file.name === "Noi_dung_chat_dai.txt")), ids);
+            if (saved?.saved) toast("Đã sao lưu hội thoại và tệp đính kèm vào Dropbox.");
+          } catch (error) {
+            toast("Tin nhắn đã gửi nhưng chưa sao lưu được vào Dropbox: " + error.message);
+          }
+        }
+      } else if (activeEdit) {
+        if (oldMessages) localMessages = oldMessages;
+        visibleMessages = oldVisible || [];
+        visibleIndex = visibleMessages.length;
+        if (oldNodes) $("messages").replaceChildren(...oldNodes);
+      }
+    } finally {
+      window.CAD_LARGE_FILE_PLAN = null;
+      chunkTaskActive = false;
+      clearInterval(progressTimer);
+      activeController = null;
+      stopButton.hidden = true;
+      stopButton.disabled = false;
+      analysisStatus.hidden = true;
+      if (stopRequested && activeEdit && oldMessages) localMessages = oldMessages;
+      stopRequested = false;
+      showAutoTextFile();
+      zipTextFilesForCurrentSend = [];
+      saveFilesForCurrentSend = [];
+    }
+  };
+
+  const originalToast = toast;
+  toast = message => {
+    if (stopRequested && /abort|cancel|dừng/i.test(String(message))) {
+      return originalToast("Đã dừng phản hồi.");
+    }
+    return originalToast(message);
+  };
+
+  // ---- Ô nhập tự giãn khi gõ hoặc đính kèm tệp ----
+  const promptBox = $("prompt");
+  promptBox.style.resize = "none";
+  function autosizePrompt() {
+    const hasAtt = Array.isArray(ATT) && ATT.length > 0;
+    const minH = hasAtt ? 130 : 76;
+    const maxH = Math.max(160, Math.floor(window.innerHeight * 0.45));
+    promptBox.style.height = "auto";
+    const need = promptBox.scrollHeight + 2;
+    promptBox.style.height = Math.min(Math.max(need, minH), maxH) + "px";
+    promptBox.style.overflowY = need > maxH ? "auto" : "hidden";
+  }
+  promptBox.addEventListener("input", autosizePrompt);
+  let lastPromptState = "";
+  setInterval(() => {
+    const state = promptBox.value.length + ":" + (Array.isArray(ATT) ? ATT.length : 0) + ":" + window.innerHeight;
+    if (state !== lastPromptState) { lastPromptState = state; autosizePrompt(); }
+  }, 250);
+  autosizePrompt();
+
+  // ---- Trả lời một đoạn đã chọn trong cuộc trò chuyện ----
+  const replyFab = document.createElement("button");
+  replyFab.type = "button";
+  replyFab.className = "reply-fab";
+  replyFab.textContent = "↩ Trả lời";
+  replyFab.hidden = true;
+  document.body.append(replyFab);
+  const replyBar = document.createElement("div");
+  replyBar.className = "reply-bar";
+  replyBar.hidden = true;
+  $("prompt").before(replyBar);
+  window.CAD_REPLY = "";
+  let fabText = "", fabTimer = null;
+  function renderReplyBar() {
+    replyBar.replaceChildren();
+    if (!window.CAD_REPLY) { replyBar.hidden = true; return; }
+    const text = document.createElement("span");
+    const preview = window.CAD_REPLY.length > 220 ? window.CAD_REPLY.slice(0, 220) + "…" : window.CAD_REPLY;
+    text.textContent = "↩ Đang trả lời đoạn: “" + preview + "”";
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.textContent = "✕ Bỏ";
+    remove.onclick = clearReply;
+    replyBar.append(text, remove);
+    replyBar.hidden = false;
+  }
+  function clearReply() {
+    window.CAD_REPLY = "";
+    renderReplyBar();
+  }
+  function selectedInMessages() {
+    const selection = window.getSelection && window.getSelection();
+    if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
+    const range = selection.getRangeAt(0);
+    if (!$("messages").contains(range.commonAncestorContainer)) return null;
+    const text = selection.toString().replace(/[ \t]+\n/g, "\n").trim();
+    if (text.length < 2) return null;
+    return { text, rect: range.getBoundingClientRect() };
+  }
+  function updateReplyFab() {
+    const info = selectedInMessages();
+    if (!info) { replyFab.hidden = true; return; }
+    fabText = info.text.slice(0, 1500);
+    replyFab.hidden = false;
+    const width = replyFab.offsetWidth || 90;
+    const touch = window.matchMedia && matchMedia("(pointer:coarse)").matches;
+    let top = touch ? info.rect.bottom + 12 : info.rect.top - 40;
+    if (top < 8) top = info.rect.bottom + 12;
+    top = Math.max(8, Math.min(top, window.innerHeight - 46));
+    replyFab.style.top = top + "px";
+    replyFab.style.left = Math.max(8, Math.min(info.rect.left, window.innerWidth - width - 8)) + "px";
+  }
+  document.addEventListener("selectionchange", () => {
+    clearTimeout(fabTimer);
+    fabTimer = setTimeout(updateReplyFab, 120);
+  });
+  replyFab.addEventListener("mousedown", event => event.preventDefault());
+  replyFab.addEventListener("touchstart", event => event.preventDefault(), { passive: false });
+  replyFab.addEventListener("click", () => {
+    if (!fabText) return;
+    window.CAD_REPLY = fabText;
+    renderReplyBar();
+    replyFab.hidden = true;
+    window.getSelection().removeAllRanges();
+    promptBox.focus();
+    toast("Đã chọn đoạn để trả lời. Hãy gõ câu hỏi của bạn về đoạn này.");
+  });
+
+  // ---- Thông báo khi trả lời xong ----
+  let sendStartedAt = Date.now();
+  const baseTitle = document.title;
+  let notifyOn = (() => { try { return localStorage.getItem("notifyDone") !== "off"; } catch { return true; } })();
+  let audioCtx = null;
+  function primeAudio() {
+    try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); if (audioCtx.state === "suspended") audioCtx.resume(); } catch {}
+  }
+  function beep() {
+    if (!audioCtx) return;
+    try {
+      const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+      osc.type = "sine"; osc.frequency.value = 880;
+      gain.gain.setValueAtTime(0.0001, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.12, audioCtx.currentTime + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.35);
+      osc.connect(gain); gain.connect(audioCtx.destination);
+      osc.start(); osc.stop(audioCtx.currentTime + 0.4);
+    } catch {}
+  }
+  function notifyDone(text, seconds) {
+    if (!notifyOn) return;
+    const away = document.hidden || !document.hasFocus();
+    toast("✓ " + text);
+    if (away || seconds >= 8) beep();
+    if (away) {
+      document.title = "✓ Đã trả lời — " + baseTitle;
+      try {
+        if (window.Notification && Notification.permission === "granted")
+          new Notification("CAD AI", { body: text, tag: "cad-ai-done", icon: "/icon-192.png" });
+      } catch {}
+    }
+  }
+  const restoreTitle = () => { if (document.title !== baseTitle && !document.hidden) document.title = baseTitle; };
+  document.addEventListener("visibilitychange", restoreTitle);
+  window.addEventListener("focus", restoreTitle);
+  $("send").addEventListener("click", primeAudio, true);
+  const notifyBtn = document.createElement("button");
+  notifyBtn.type = "button";
+  const paintNotify = () => { notifyBtn.textContent = notifyOn ? "🔔 Báo khi xong" : "🔕 Tắt báo"; notifyBtn.classList.toggle("active", notifyOn); };
+  notifyBtn.title = "Báo bằng âm thanh/thông báo khi AI trả lời xong (kể cả khi bạn đang ở tab hoặc ứng dụng khác)";
+  notifyBtn.onclick = async () => {
+    notifyOn = !notifyOn;
+    try { localStorage.setItem("notifyDone", notifyOn ? "on" : "off"); } catch {}
+    paintNotify();
+    if (notifyOn) {
+      primeAudio();
+      try { if (window.Notification && Notification.permission === "default") await Notification.requestPermission(); } catch {}
+      beep();
+    }
+  };
+  paintNotify();
+  modeBar.append(notifyBtn);
+
+  // ---- Xem trước ảnh (phóng to) ----
+  function openLightbox(src, caption) {
+    const overlay = document.createElement("div");
+    overlay.className = "lb-overlay";
+    const img = document.createElement("img");
+    img.src = src; img.alt = caption || "Ảnh";
+    const x = document.createElement("button");
+    x.type = "button"; x.className = "lb-x"; x.textContent = "✕ Đóng";
+    const cap = document.createElement("div");
+    cap.className = "lb-cap"; cap.textContent = caption || "Đây là ảnh đúng như đã gửi cho AI";
+    const close = () => { document.removeEventListener("keydown", onKey, true); overlay.remove(); };
+    const onKey = event => { if (event.key === "Escape") { event.stopPropagation(); close(); } };
+    overlay.addEventListener("click", close);
+    document.addEventListener("keydown", onKey, true);
+    overlay.append(img, x, cap);
+    document.body.append(overlay);
+  }
+  document.addEventListener("click", event => {
+    const img = event.target && event.target.closest ? event.target.closest(".thumbs img, img.zoomable") : null;
+    if (!img || !img.src) return;
+    event.preventDefault();
+    event.stopPropagation();
+    openLightbox(img.src, img.closest(".thumbs") ? "Ảnh đã gửi cho AI (bấm bất kỳ đâu để đóng)" : "Ảnh sẽ được gửi (bấm bất kỳ đâu để đóng)");
+  }, true);
+
+  // ---- Xử lý nền trên máy chủ: đóng trang, tắt màn hình hay mất mạng vẫn có kết quả ----
+  let BG = false;
+  const bgNote = document.createElement("div");
+  bgNote.className = "bg-note";
+  bgNote.setAttribute("role", "status");
+  $("prompt").before(bgNote);
+  const setBgNote = text => { bgNote.textContent = text || ""; bgNote.classList.toggle("on", !!text); };
+  const activeJobIds = new Set();
+  const seenJobs = () => { try { return new Set(JSON.parse(localStorage.getItem("seenJobs") || "[]")); } catch { return new Set(); } };
+  const markSeen = jobId => {
+    const set = seenJobs(); set.add(jobId);
+    try { localStorage.setItem("seenJobs", JSON.stringify([...set].slice(-60))); } catch {}
+  };
+  const ackJob = jobId => { markSeen(jobId); originalFetch("/api/jobs/" + jobId + "/ack", { method: "POST" }).catch(() => {}); };
+  const cancelJob = jobId => originalFetch("/api/jobs/" + jobId + "/cancel", { method: "POST", keepalive: true }).catch(() => {});
+  const jsonResponse = (obj, status) => new Response(JSON.stringify(obj), { status, headers: { "content-type": "application/json; charset=utf-8" } });
+  function sleepWake(signal, ms) {
+    return new Promise(resolve => {
+      const events = [[document, "visibilitychange"], [window, "online"], [window, "focus"]];
+      const done = () => {
+        clearTimeout(timer);
+        for (const [target, name] of events) target.removeEventListener(name, done);
+        if (signal) signal.removeEventListener("abort", done);
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      for (const [target, name] of events) target.addEventListener(name, done);
+      if (signal) signal.addEventListener("abort", done);
+    });
+  }
+  fetch("/api/health").then(r => r.json()).then(d => { BG = !!d.jobs_enabled; }).catch(() => {});
+
+  async function runBackgroundChat(body, signal) {
+    const sendBody = { ...body, background: true, requestId: crypto.randomUUID() };
+    let start = null;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const r = await originalFetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(sendBody), signal });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d.jobId) return jsonResponse(d, r.status);
+        start = d;
+        break;
+      } catch (error) {
+        if (signal.aborted) throw error;
+        if (attempt >= 6) throw new Error("Không gửi được yêu cầu: mất kết nối mạng.");
+        setBgNote("Mất kết nối — đang thử gửi lại…");
+        await sleepWake(signal, 1500 * (attempt + 1));
+      }
+    }
+    setBgNote("");
+    const jobId = start.jobId;
+    activeJobIds.add(jobId);
+    const onAbort = () => cancelJob(jobId);
+    signal.addEventListener("abort", onAbort, { once: true });
+    const queuedAt = Date.now();
+    let fails = 0, delay = 1200;
+    try {
+      while (true) {
+        if (signal.aborted) throw new DOMException("Đã dừng.", "AbortError");
+        let d;
+        try {
+          const r = await originalFetch("/api/jobs/" + jobId, { signal });
+          d = await r.json();
+          if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+          fails = 0;
+          setBgNote("");
+        } catch (error) {
+          if (signal.aborted) throw error;
+          fails++;
+          setBgNote("Mất kết nối — AI vẫn đang xử lý trên máy chủ, đang thử lại…");
+          await sleepWake(signal, Math.min(5000, 1000 * fails));
+          continue;
+        }
+        if (d.status === "done") {
+          setTimeout(() => ackJob(jobId), 2000);
+          return jsonResponse(d.result || { error: "Kết quả trống." }, d.result ? 200 : 500);
+        }
+        if (d.status === "error") { ackJob(jobId); return jsonResponse({ error: d.error || "Lỗi xử lý." }, 502); }
+        if (d.status === "canceled") { ackJob(jobId); throw new DOMException("Đã dừng.", "AbortError"); }
+        if (d.status === "queued" && Date.now() - queuedAt > 45000) {
+          await cancelJob(jobId);
+          ackJob(jobId);
+          BG = false;
+          toast("Hàng đợi nền chưa chạy — tạm dùng chế độ thường (cần giữ trang mở).");
+          return await originalFetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, background: false }), signal });
+        }
+        await sleepWake(signal, delay);
+        delay = Math.min(3000, delay + 300);
+      }
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+      activeJobIds.delete(jobId);
+      setBgNote("");
+    }
+  }
+
+  function showResultModal(title, reply) {
+    const overlay = document.createElement("div");
+    overlay.className = "result-modal";
+    const box = document.createElement("div");
+    box.className = "rm-box";
+    const head = document.createElement("div");
+    head.style.fontWeight = "700";
+    head.textContent = "Kết quả khi bạn vắng mặt: " + title;
+    const pre = document.createElement("pre");
+    pre.textContent = reply;
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;gap:8px;justify-content:flex-end";
+    const copy = document.createElement("button");
+    copy.type = "button"; copy.textContent = "Sao chép";
+    copy.onclick = async () => { try { await navigator.clipboard.writeText(reply); toast("Đã sao chép"); } catch {} };
+    const close = document.createElement("button");
+    close.type = "button"; close.className = "primary"; close.textContent = "Đã xem, đóng";
+    close.onclick = () => overlay.remove();
+    row.append(copy, close);
+    box.append(head, pre, row);
+    overlay.append(box);
+    document.body.append(overlay);
+  }
+  async function deliverFinished(job) {
+    let full = job;
+    try { full = await (await originalFetch("/api/jobs/" + job.id)).json(); } catch {}
+    if (full.status === "done") {
+      if (full.persist) {
+        toast("✓ Có câu trả lời mới trong “" + (full.title || "cuộc trò chuyện") + "”");
+        try { if (full.conversation_id && full.conversation_id === currentId) await openChat(currentId); else await loadHistory(); } catch {}
+      } else if (full.result && full.result.reply) {
+        showResultModal(full.title || "yêu cầu", full.result.reply);
+      }
+      notifyDone("CAD AI đã có kết quả cho “" + (full.title || "yêu cầu") + "”.", 99);
+    } else if (full.status === "error") {
+      toast("Yêu cầu “" + (full.title || "") + "” bị lỗi: " + (full.error || "không rõ"));
+    }
+    ackJob(job.id);
+  }
+  const watchingJobs = new Set();
+  async function watchRecovered(job) {
+    if (watchingJobs.has(job.id)) return;
+    watchingJobs.add(job.id);
+    try {
+      while (true) {
+        setBgNote("⏳ Đang xử lý nền trên máy chủ: " + (job.title || "yêu cầu trước đó") + "…");
+        await sleepWake(null, 3000);
+        let d;
+        try { d = await (await originalFetch("/api/jobs/" + job.id)).json(); } catch { continue; }
+        if (d.status === "queued" || d.status === "running") continue;
+        await deliverFinished(d);
+        return;
+      }
+    } finally { watchingJobs.delete(job.id); if (!watchingJobs.size) setBgNote(""); }
+  }
+  async function recoverJobs() {
+    let jobs = [];
+    try { jobs = (await (await originalFetch("/api/jobs/open")).json()).jobs || []; } catch { return; }
+    const seen = seenJobs();
+    for (const job of jobs) {
+      if (activeJobIds.has(job.id) || watchingJobs.has(job.id)) continue;
+      if (seen.has(job.id)) { ackJob(job.id); continue; }
+      if (job.status === "queued" || job.status === "running") watchRecovered(job);
+      else if (job.status === "canceled") ackJob(job.id);
+      else deliverFinished(job);
+    }
+  }
+  setTimeout(recoverJobs, 1200);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(recoverJobs, 400); });
+
+  const version = document.querySelector(".brand small");
+  if (version) version.textContent = "v3.4.7";
+})();

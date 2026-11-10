@@ -1,0 +1,37 @@
+CAP NHAT TRUC TIEP CAD AI v3.4.8 (khi khong chay duoc UPDATE.bat)
+====================================================================
+
+Ban chi can de 3 file nay, khong dong den file khac:
+  src\index.ts             (chi doi so version 3.4.7 -> 3.4.8)
+  public\index.html        (chi doi so version UI_VER)
+  public\enhancements.js   (phan thay doi that: gom che do thanh 1 o so
+                            xuong "⚙ Che do" + nut "Bao khi xong" chuyen
+                            sang muc ⚙ Cai dat o khung trai)
+
+CAC BUOC LAM
+------------
+1. Giai nen zip nay, duoc 2 thu muc: "src" va "public" (va file huong dan nay).
+
+2. Chep de (overwrite) 2 thu muc "src" va "public" vao thu muc du an CAD AI
+   - la thu muc co file wrangler.jsonc (hoac wrangler1.jsonc) va 2 thu muc
+     src, public san co.
+   - Windows hoi ghi de thi chon "Replace the files in the destination"
+     (Ghi de file o dich).
+
+3. Mo terminal (cmd hoac PowerShell) tai thu muc du an, chay:
+       npx wrangler deploy
+   Neu du an dung file wrangler1.jsonc thi chay:
+       npx wrangler deploy -c wrangler1.jsonc
+
+4. Mo web CAD AI, nhan Ctrl+F5 de tai lai.
+   - Goc trai hien "v3.4.8" la cap nhat thanh cong.
+   - Dai chip che do cu se bien thanh 1 hang "⚙ Che do: [o so xuong]".
+   - Nut "Bao khi xong" nam trong muc "⚙ Cai dat" o khung trai.
+
+GHI CHU
+-------
+- Neu may cong ty khong co Node/npm de chay "npx wrangler deploy": van chep
+  de 3 file nhu tren, nhung buoc deploy (buoc 3) lam tren may ban thuong
+  xuyen deploy (may nha), hoac noi nao co Node la du.
+- Khong can xoa file cu nao khac; 3 file tren ghi de truc tiep la du.
+- Lenh deploy chay xong in ra ban "Deployed ... triggers" la OK.

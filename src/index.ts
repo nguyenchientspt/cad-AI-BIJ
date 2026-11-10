@@ -1,14 +1,38 @@
 export interface Env {
   DB: D1Database;
   ASSETS: Fetcher;
+  JOBS?: Queue<any>;
+  JOB_POLL_MS?: string;
+  FILES?: R2Bucket;
+  DROPBOX_APP_KEY?: string;
+  DROPBOX_APP_SECRET?: string;
+  DROPBOX_TOKEN_ENCRYPTION_KEY?: string;
   DEEPSEEK_API_KEY?: string;
   DEEPSEEK_MODEL?: string;
   QWEN_API_KEY?: string;
   QWEN_MODEL?: string;
   QWEN_BASE_URL?: string;
-  MAX_TOKENS?: string;
-  APP_PASSWORD?: string;
+  GLM_API_KEY?: string;
+  GLM_MODEL?: string;
+  GLM_BASE_URL?: string;
+  ANTHROPIC_API_KEY?: string;
+  OPENAI_API_KEY?: string;
+  OPENAI_MODEL?: string;
+  OPENAI_BASE_URL?: string;
+  CLAUDE_MODEL?: string;
+  MAX_MESSAGE_CHARS?: string;   // so ky tu toi da cua 1 tin nhan/file gui len (mac dinh 600000)
+  MAX_TEXT_FILE_CHARS?: string; // ky tu toi da trong cac tep van ban gui rieng (mac dinh 3000000)
+  MAX_TOKENS?: string;          // tuy chon: tran do dai cau tra loi / luot (de trong = khong gioi han)
+  MAX_HISTORY_MSGS?: string;    // so tin nhan lich su toi da gui kem (mac dinh 10)
+  MAX_HISTORY_CHARS?: string;   // tong ky tu lich su toi da gui kem (mac dinh 24000)
+  DAILY_TOKEN_LIMIT?: string;   // han muc token/ngay (0 = khong gioi han)
+  DAILY_USD_LIMIT?: string;     // han muc USD/ngay (can khai bao PRICES moi tinh duoc)
+  MONTHLY_TOKEN_LIMIT?: string; // han muc token/thang (0 = khong gioi han)
+  MONTHLY_USD_LIMIT?: string;   // han muc USD/thang (can khai bao PRICES moi tinh duoc)
+  USD_VND?: string;             // ty gia quy doi hien tren giao dien (mac dinh 26000 dong/USD)
+  PRICES?: string;              // JSON gia USD/1 trieu token: {"model":{"in":x,"out":y}}
 }
+const APP_VERSION = "3.4.7";
 const CORS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: CORS });
 const now = () => new Date().toISOString();
@@ -21,54 +45,824 @@ function routeId(path: string, prefix: string): string | null {
   const m = path.match(new RegExp("^/api/" + prefix + "/([a-f0-9-]{36})$","i"));
   return m?.[1] ?? null;
 }
-async function safeEqual(a: string, b: string): Promise<boolean> {
-  const enc = new TextEncoder();
-  const [ha, hb] = await Promise.all([
-    crypto.subtle.digest("SHA-256", enc.encode(a)),
-    crypto.subtle.digest("SHA-256", enc.encode(b))
-  ]);
-  const x = new Uint8Array(ha), y = new Uint8Array(hb);
-  let diff = 0;
-  for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
-  return diff === 0;
+type Msg = { role: string; content: any; grp?: string };
+type Prov = { kind: "openai" | "anthropic"; label: string; base: string; key: string; def: string; fallback: string[] };
+const PROVIDER_IDS = ["deepseek", "qwen", "glm", "claude", "openai"];
+const okModel = (m: string) => /^[A-Za-z0-9._:\/-]{1,100}$/.test(m);
+
+// ---------- Kiem soat chi phi ----------
+type Usage = {
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  cost_usd: number | null;
+  cache_creation_input_tokens?: number;
+  cache_read_input_tokens?: number;
+};
+const num = (v: string | undefined, d: number) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : d; };
+const VN_MS = 7 * 3600 * 1000;
+const vnMonth = () => vnDay().slice(0, 7);
+const vnDay = (offsetDays = 0) => new Date(Date.now() + VN_MS - offsetDays * 86400000).toISOString().slice(0, 10);
+
+function priceOf(env: Env, model: string): { in: number; out: number } | null {
+  try {
+    const t = JSON.parse(env.PRICES || "{}");
+    const key = Object.keys(t).sort((a, b) => b.length - a.length).find(k => model === k || model.startsWith(k));
+    if (!key) return null;
+    const pin = Number(t[key]?.in), pout = Number(t[key]?.out);
+    return Number.isFinite(pin) && Number.isFinite(pout) && (pin > 0 || pout > 0) ? { in: pin, out: pout } : null;
+  } catch { return null; }
 }
-async function providerCall(env: Env, provider: string, messages: Array<{role:string;content:string}>) {
-  let base = "", key = "", model = "";
-  if (provider === "deepseek") {
-    base = "https://api.deepseek.com";
-    key = env.DEEPSEEK_API_KEY || "";
-    model = env.DEEPSEEK_MODEL || "deepseek-flash";
-  } else if (provider === "qwen") {
-    base = (env.QWEN_BASE_URL || "").replace(/\/+$/,"");
-    key = env.QWEN_API_KEY || "";
-    model = env.QWEN_MODEL || "qwen-plus";
-  } else {
-    throw new Error("Model không hợp lệ.");
-  }
-  if (!key) throw new Error("Chưa cấu hình API Key cho " + provider + " trên Cloudflare.");
-  if (!base) throw new Error("Chưa cấu hình QWEN_BASE_URL.");
-  const resp = await fetch(base + "/chat/completions", {
-    method: "POST",
-    headers: { "Authorization": "Bearer " + key, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model,
-      messages,
-      stream: false,
-      ...(Number(env.MAX_TOKENS) > 0 ? { max_tokens: Number(env.MAX_TOKENS) } : {})
-    })
+const pricesSet = (env: Env) => { try { return Object.keys(JSON.parse(env.PRICES || "{}")).length > 0; } catch { return false; } };
+
+function makeUsage(env: Env, model: string, inTok: number, outTok: number): Usage {
+  const pr = priceOf(env, model);
+  return {
+    input_tokens: inTok, output_tokens: outTok, total_tokens: inTok + outTok,
+    cost_usd: pr ? (inTok * pr.in + outTok * pr.out) / 1e6 : null
+  };
+}
+
+function makeAnthropicUsage(env: Env, model: string, usage: any): Usage {
+  const input = Math.max(0, Number(usage?.input_tokens) || 0);
+  const cacheWrite = Math.max(0, Number(usage?.cache_creation_input_tokens) || 0);
+  // API tra chi tiet usage.cache_creation {ephemeral_1h_input_tokens, ephemeral_5m_input_tokens}:
+  // ghi cache TTL 1 gio ton 2x gia input, TTL 5 phut ton 1.25x. Khong co chi tiet thi coi la 5 phut.
+  const cc = usage?.cache_creation || {};
+  const oneH = Math.max(0, Number(cc?.ephemeral_1h_input_tokens) || 0);
+  const fiveM = Math.max(0, Number(cc?.ephemeral_5m_input_tokens) || 0);
+  const writeCost = (oneH + fiveM > 0) ? oneH * 2 + fiveM * 1.25 : cacheWrite * 1.25;
+  const cacheRead = Math.max(0, Number(usage?.cache_read_input_tokens) || 0);
+  const output = Math.max(0, Number(usage?.output_tokens) || 0);
+  const price = priceOf(env, model);
+  const cacheReadMultiplier = /claude-(?:opus|sonnet)-5-5/i.test(model) ? 0.05 : 0.1;
+  const cost = price
+    ? ((input + writeCost + cacheRead * cacheReadMultiplier) * price.in + output * price.out) / 1e6
+    : null;
+  const totalInput = input + cacheWrite + cacheRead;
+  return {
+    input_tokens: totalInput,
+    output_tokens: output,
+    total_tokens: totalInput + output,
+    cache_creation_input_tokens: cacheWrite,
+    cache_read_input_tokens: cacheRead,
+    cost_usd: cost
+  };
+}
+
+// ---------- Che do tra loi "Giai thich" (tiet kiem token, danh cho nguoi khong chuyen code) ----------
+const EXPLAIN_RULES =
+  "CHẾ ĐỘ GIẢI THÍCH (ưu tiên hơn các quy tắc định dạng ở trên: không dùng tiêu đề ##, không dùng bảng, không chia nhiều mục như Giải pháp/Cách áp dụng/Lưu ý). " +
+  "Người dùng KHÔNG phải lập trình viên. Trả lời bằng tiếng Việt đời thường, thân thiện như đang tư vấn trực tiếp: nói vấn đề là gì, nguyên nhân chính, hướng xử lý và rủi ro cần lưu ý. " +
+  "Thật ngắn gọn: thường 60–200 từ, tối đa 5 gạch đầu dòng hoặc 2 đoạn ngắn. Hạn chế tên hàm, tên biến, mã lệnh trong lời giải thích; nếu buộc phải nhắc thì diễn đạt bằng lời thường (ví dụ \"hàm tạo thuộc tính\") và chỉ ghi tên kỹ thuật một lần trong ngoặc. " +
+  "TUYỆT ĐỐI không dán lại toàn bộ file hay đoạn code dài, không lặp lại nội dung người dùng đã gửi. Chỉ trích đoạn code ngắn thật cần thiết (tối đa khoảng 12 dòng) trong khối ```lisp, kèm 1 câu nói đoạn đó làm gì. " +
+  "Chỉ viết code đầy đủ khi người dùng nói rõ như \"viết code\", \"sửa giúp\", \"cho tôi file\"; khi đó chỉ đưa hàm cần thay đổi, trừ khi họ yêu cầu cả file. " +
+  "Nếu chưa đủ thông tin để chắc chắn thì hỏi lại đúng 1 câu ngắn thay vì đoán.";
+
+const CODE_RULES =
+  "CHẾ ĐỘ VIẾT CODE — NGẮN GỌN, XÚC TÍCH (ưu tiên hơn các quy tắc định dạng ở trên: không dùng tiêu đề ##, không dùng bảng, không chia nhiều mục). " +
+  "Người dùng KHÔNG phải lập trình viên và không đọc code. Phần chữ chỉ gồm tối đa 3–5 gạch đầu dòng ngắn bằng lời đời thường: (1) thay đổi này giúp được gì, (2) cách dùng hoặc lệnh gõ trong AutoCAD nếu có, (3) vị trí dán/thay thế nếu là sửa file có sẵn, (4) một lưu ý quan trọng nhất nếu có. Không phân tích nguyên nhân kỹ thuật dài dòng, không liệt kê tên hàm/biến trong lời giải thích. " +
+  "Sau phần chữ, đưa code trong đúng MỘT khối ```lisp. Nếu là chương trình mới thì đưa chương trình hoàn chỉnh; nếu là sửa file có sẵn thì chỉ đưa các hàm/đoạn thay đổi (ghi rõ trong 1 gạch đầu dòng là thay hàm nào), trừ khi người dùng yêu cầu rõ cả file. " +
+  "Không chép lại code ngoài khối code.";
+
+const REPLY_RULES =
+  "Tin nhắn của người dùng bắt đầu bằng \"↩ Trả lời đoạn: “...”\": đó là đoạn họ chọn từ cuộc trò chuyện trước đó. Hãy lấy đoạn trích đó làm trọng tâm để hiểu và trả lời câu hỏi/yêu cầu đi kèm; chỉ nhắc lại ý chính khi cần, không chép lại cả đoạn.";
+
+const IMAGE_MEMORY_RULES =
+  "GHI NHỚ NỘI DUNG ẢNH ĐÍNH KÈM VÀO LỊCH SỬ CHAT: Người dùng đã gửi kèm ảnh bản vẽ/hình ảnh lỗi. " +
+  "Ở phần đầu của câu trả lời, bạn BẮT BUỘC phải tạo một mục ngắn gọn: `### 👁️ Ghi nhớ nội dung ảnh:` " +
+  "Mô tả chi tiết và chính xác những gì bạn nhìn thấy trong ảnh (các đối tượng CAD, loại đường nét, màu sắc, ký hiệu, kích thước, lỗi hiển thị, điểm giao nhau, thông số ống, v.v.). " +
+  "Bản mô tả này sẽ được hệ thống lưu vĩnh viễn vào lịch sử chữ để ở các câu hỏi sau (hoặc khi người dùng mở ở máy khác), " +
+  "bạn vẫn nhớ như in những gì có trong ảnh mà không cần gửi lại ảnh gốc (tiết kiệm token).";
+
+// ---------- Tep dinh kem: mo ta, doi chieu, bo noi dung cu trong lich su ----------
+function describeText(text: string) {
+  const lines = text ? text.split("\n").length : 0;
+  const names = [...text.matchAll(/\(\s*defun(?:-q)?\s+([^\s()]+)/gi)].map(m => m[1]);
+  return { chars: text.length, lines, defuns: names.length, first: names[0] || "", last: names[names.length - 1] || "" };
+}
+// v3.4.4: Rut lai toan bo tep van ban da gui trong mot tin nhan luu lich su (dau [Noi dung file ...])
+// de tu dong khoi phuc ngu canh cho AI o moi luot, ke ca khi mo tro chuyen tren may khac.
+function extractFilesFromContent(content: string): { name: string; text: string }[] {
+  const re = /(?:^|\n\n?)\[Nội dung file ([^\n\]]*)\]\n([\s\S]*?)(?=(?:\n\n?\[Nội dung file [^\n\]]*\]\n)|$)/g;
+  const files: { name: string; text: string }[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(content))) files.push({ name: m[1].trim(), text: m[2] });
+  return files;
+}
+
+// Noi dung tep trong lich su replay chi con ghi chu 1 dong; noi dung day du duoc truyen rieng
+// trong khoi tep dinh kem co dinh o dau ngu canh nen khong mat thong tin.
+function stripFileBodies(content: string): string {
+  const re = /(?:^|\n\n?)\[Nội dung file ([^\n\]]*)\]\n/g;
+  const marks: { idx: number; end: number; name: string }[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(content))) marks.push({ idx: m.index, end: m.index + m[0].length, name: m[1] });
+  if (!marks.length) return content;
+  let out = content.slice(0, marks[0].idx).trimEnd();
+  marks.forEach((k, j) => {
+    const body = content.slice(k.end, j + 1 < marks.length ? marks[j + 1].idx : content.length);
+    out += "\n\n[Tệp \"" + k.name + "\" (" + body.length.toLocaleString("vi-VN") + " ký tự) đã gửi trong hội thoại — nội dung đầy đủ nằm trong khối TỆP ĐÍNH KÈM CỐ ĐỊNH ở đầu ngữ cảnh, không lặp lại ở đây.]";
   });
-  const raw = await resp.text();
-  let data: any;
-  try { data = JSON.parse(raw); } catch { data = { error: { message: raw.slice(0,1000) } }; }
-  if (!resp.ok) {
-    const detail = data?.error?.message || data?.message || ("HTTP " + resp.status);
-    throw new Error("Nhà cung cấp AI trả lỗi: " + detail);
+  return out.trim();
+}
+
+function trimHistory(h: Msg[], maxMsgs: number, maxChars: number): Msg[] {
+  const recent = h.slice(-maxMsgs);
+  const kept: Msg[] = [];
+  let total = 0;
+  for (let i = recent.length - 1; i >= 0; i--) {
+    total += recent[i].content.length;
+    if (total > maxChars && kept.length) break;
+    kept.unshift(recent[i]);
+  }
+  while (kept.length && kept[0].role !== "user") kept.shift();
+  return kept;
+}
+
+// ---------- Han muc chinh tren giao dien (uu tien hon bien trong file cau hinh) ----------
+const LIMIT_KEYS = ["daily_tokens", "daily_usd", "monthly_tokens", "monthly_usd"] as const;
+type LimitKey = typeof LIMIT_KEYS[number];
+const LIMIT_ENV: Record<LimitKey, keyof Env> = {
+  daily_tokens: "DAILY_TOKEN_LIMIT", daily_usd: "DAILY_USD_LIMIT",
+  monthly_tokens: "MONTHLY_TOKEN_LIMIT", monthly_usd: "MONTHLY_USD_LIMIT"
+};
+const LIMIT_MAX: Record<LimitKey, number> = { daily_tokens: 1e11, monthly_tokens: 1e12, daily_usd: 1e7, monthly_usd: 1e7 };
+let settingsReady = false;
+async function ensureSettings(env: Env) {
+  if (settingsReady) return;
+  await env.DB.prepare(
+    "CREATE TABLE IF NOT EXISTS app_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)"
+  ).run();
+  settingsReady = true;
+}
+async function getLimits(env: Env) {
+  await ensureSettings(env);
+  const rows = await env.DB.prepare("SELECT key,value FROM app_settings WHERE key IN (?,?,?,?)")
+    .bind(...LIMIT_KEYS).all<{ key: string; value: string }>();
+  const ov: Record<string, number> = {};
+  for (const r of rows.results || []) { const n = Number(r.value); if (Number.isFinite(n) && n >= 0) ov[r.key] = n; }
+  const val = {} as Record<LimitKey, number>, source = {} as Record<LimitKey, "ui" | "config">;
+  for (const k of LIMIT_KEYS) {
+    if (k in ov) { val[k] = ov[k]; source[k] = "ui"; }          // 0 = khong gioi han, KHONG quay lai bien cau hinh
+    else { val[k] = num(env[LIMIT_ENV[k]] as string | undefined, 0); source[k] = "config"; }
   }
   return {
-    text: data?.choices?.[0]?.message?.content ?? "",
-    model: data?.model || model,
-    usage: data?.usage || null
+    daily: { tokens: val.daily_tokens, usd: val.daily_usd },
+    monthly: { tokens: val.monthly_tokens, usd: val.monthly_usd },
+    source
   };
+}
+
+let usageReady = false;
+async function ensureUsage(env: Env) {
+  if (usageReady) return;
+  await env.DB.prepare(
+    "CREATE TABLE IF NOT EXISTS usage_log(day TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, " +
+    "requests INTEGER NOT NULL DEFAULT 0, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, " +
+    "cost_usd REAL NOT NULL DEFAULT 0, PRIMARY KEY(day,provider,model))"
+  ).run();
+  usageReady = true;
+}
+async function todayUsage(env: Env) {
+  await ensureUsage(env);
+  const rows = await env.DB.prepare(
+    "SELECT model,COALESCE(SUM(input_tokens),0) AS input_tokens,COALESCE(SUM(output_tokens),0) AS output_tokens," +
+    "COALESCE(SUM(requests),0) AS requests FROM usage_log WHERE day=? GROUP BY model"
+  ).bind(vnDay()).all<{ model: string; input_tokens: number; output_tokens: number; requests: number }>();
+  return summarizeUsage(env, rows.results || []);
+}
+async function monthUsage(env: Env) {
+  await ensureUsage(env);
+  const rows = await env.DB.prepare(
+    "SELECT model,COALESCE(SUM(input_tokens),0) AS input_tokens,COALESCE(SUM(output_tokens),0) AS output_tokens," +
+    "COALESCE(SUM(requests),0) AS requests FROM usage_log WHERE substr(day,1,7)=? GROUP BY model"
+  ).bind(vnMonth()).all<{ model: string; input_tokens: number; output_tokens: number; requests: number }>();
+  return summarizeUsage(env, rows.results || []);
+}
+function summarizeUsage(env: Env, rows: Array<{ model: string; input_tokens: number; output_tokens: number; requests: number }>) {
+  const summary = { tokens: 0, cost: 0, requests: 0, unpriced_models: [] as string[] };
+  for (const row of rows) {
+    summary.tokens += row.input_tokens + row.output_tokens;
+    summary.requests += row.requests;
+    const price = priceOf(env, row.model);
+    if (!price) {
+      summary.unpriced_models.push(row.model);
+      continue;
+    }
+    summary.cost += (row.input_tokens * price.in + row.output_tokens * price.out) / 1e6;
+  }
+  return summary;
+}
+async function recordUsage(env: Env, provider: string, model: string, u: Usage | null) {
+  if (!u) return;
+  await ensureUsage(env);
+  await env.DB.prepare(
+    "INSERT INTO usage_log(day,provider,model,requests,input_tokens,output_tokens,cost_usd) VALUES(?,?,?,1,?,?,?) " +
+    "ON CONFLICT(day,provider,model) DO UPDATE SET requests=requests+1, " +
+    "input_tokens=input_tokens+excluded.input_tokens, output_tokens=output_tokens+excluded.output_tokens, " +
+    "cost_usd=cost_usd+excluded.cost_usd"
+  ).bind(vnDay(), provider, model, u.input_tokens, u.output_tokens, u.cost_usd ?? 0).run();
+}
+
+// ---------- Thu muc / du an (tu dong tao bang khi chay lan dau) ----------
+let foldersReady = false;
+async function ensureFolders(env: Env) {
+  if (foldersReady) return;
+  await env.DB.prepare(
+    "CREATE TABLE IF NOT EXISTS folders(id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+  ).run();
+  const cols = await env.DB.prepare("PRAGMA table_info(conversations)").all<{ name: string }>();
+  if (!(cols.results || []).some(c => c.name === "folder_id")) {
+    try { await env.DB.prepare("ALTER TABLE conversations ADD COLUMN folder_id TEXT").run(); }
+    catch (e: any) { if (!/duplicate column/i.test(String(e?.message))) throw e; }
+  }
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_conv_folder ON conversations(folder_id)").run();
+  foldersReady = true;
+}
+async function folderExists(env: Env, fid: string) {
+  return !!(await env.DB.prepare("SELECT id FROM folders WHERE id=?").bind(fid).first());
+}
+
+let attachmentsReady = false;
+async function ensureAttachments(env: Env) {
+  if (attachmentsReady) return;
+  await env.DB.prepare(
+    "CREATE TABLE IF NOT EXISTS attachments(" +
+    "id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, message_id TEXT NOT NULL, " +
+    "name TEXT NOT NULL, mime_type TEXT NOT NULL, size INTEGER NOT NULL, object_key TEXT NOT NULL UNIQUE, " +
+    "created_at TEXT NOT NULL, FOREIGN KEY(conversation_id) REFERENCES conversations(id) ON DELETE CASCADE, " +
+    "FOREIGN KEY(message_id) REFERENCES messages(id) ON DELETE CASCADE)"
+  ).run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_attachments_message ON attachments(message_id)").run();
+  attachmentsReady = true;
+}
+
+let dropboxAttachmentsReady = false;
+async function ensureDropboxAttachments(env: Env) {
+  if (dropboxAttachmentsReady) return;
+  await env.DB.prepare(
+    "CREATE TABLE IF NOT EXISTS dropbox_attachments(" +
+    "id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, message_id TEXT NOT NULL, " +
+    "name TEXT NOT NULL, mime_type TEXT NOT NULL, size INTEGER NOT NULL, relative_path TEXT NOT NULL, " +
+    "created_at TEXT NOT NULL, UNIQUE(conversation_id,relative_path), " +
+    "FOREIGN KEY(conversation_id) REFERENCES conversations(id) ON DELETE CASCADE, " +
+    "FOREIGN KEY(message_id) REFERENCES messages(id) ON DELETE CASCADE)"
+  ).run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_dropbox_attachments_message ON dropbox_attachments(message_id)").run();
+  dropboxAttachmentsReady = true;
+}
+
+// v3.4.5: ban nen gon cua moi anh da gui (duoi 1MB base64) de:
+// (1) AI nhin lai anh o moi luot hoi (server tu chen khoi anh vao ngu canh),
+// (2) hien thi lai anh trong khung chat khi mo lai hoi thoai. Giu toi da 12 anh moi nat moi hoi thoai.
+let chatImagesReady = false;
+async function ensureChatImages(env: Env) {
+  if (chatImagesReady) return;
+  await env.DB.prepare(
+    "CREATE TABLE IF NOT EXISTS chat_images(" +
+    "id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, message_id TEXT, " +
+    "name TEXT, mime TEXT NOT NULL, data TEXT NOT NULL, created_at TEXT NOT NULL)"
+  ).run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_chat_images_conv ON chat_images(conversation_id)").run();
+  chatImagesReady = true;
+}
+
+let dropboxAuthReady = false;
+async function ensureDropboxAuth(env: Env) {
+  if (dropboxAuthReady) return;
+  await env.DB.prepare(
+    "CREATE TABLE IF NOT EXISTS dropbox_oauth_states(state TEXT PRIMARY KEY,verifier TEXT NOT NULL,expires_at TEXT NOT NULL)"
+  ).run();
+  await env.DB.prepare(
+    "CREATE TABLE IF NOT EXISTS dropbox_connection(id INTEGER PRIMARY KEY CHECK(id=1),refresh_token TEXT NOT NULL,account_email TEXT,updated_at TEXT NOT NULL)"
+  ).run();
+  dropboxAuthReady = true;
+}
+
+function bytesToBase64(bytes: Uint8Array) {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+function base64ToBytes(value: string) {
+  return Uint8Array.from(atob(value), char => char.charCodeAt(0));
+}
+async function dropboxEncryptionKey(env: Env) {
+  if (!env.DROPBOX_TOKEN_ENCRYPTION_KEY) throw new Error("Thiếu secret DROPBOX_TOKEN_ENCRYPTION_KEY.");
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(env.DROPBOX_TOKEN_ENCRYPTION_KEY));
+  return crypto.subtle.importKey("raw", digest, {name:"AES-GCM"}, false, ["encrypt","decrypt"]);
+}
+async function encryptDropboxToken(env: Env, token: string) {
+  const key = await dropboxEncryptionKey(env);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const cipher = await crypto.subtle.encrypt({name:"AES-GCM",iv},key,new TextEncoder().encode(token));
+  return bytesToBase64(iv)+"."+bytesToBase64(new Uint8Array(cipher));
+}
+async function decryptDropboxToken(env: Env, value: string) {
+  const [iv,cipher] = value.split(".");
+  if (!iv || !cipher) throw new Error("Token Dropbox được lưu không đúng định dạng.");
+  const key = await dropboxEncryptionKey(env);
+  const plain = await crypto.subtle.decrypt(
+    {name:"AES-GCM",iv:base64ToBytes(iv)},key,base64ToBytes(cipher)
+  );
+  return new TextDecoder().decode(plain);
+}
+async function getDropboxAccessToken(env: Env) {
+  if (!env.DROPBOX_APP_KEY || !env.DROPBOX_APP_SECRET)
+    throw new Error("Thiếu secrets DROPBOX_APP_KEY hoặc DROPBOX_APP_SECRET.");
+  await ensureDropboxAuth(env);
+  const connection = await env.DB.prepare("SELECT refresh_token FROM dropbox_connection WHERE id=1")
+    .first<{refresh_token:string}>();
+  if (!connection) throw new Error("Chưa kết nối tài khoản Dropbox.");
+  const refreshToken = await decryptDropboxToken(env,connection.refresh_token);
+  const form = new URLSearchParams({
+    grant_type:"refresh_token",
+    refresh_token:refreshToken,
+    client_id:env.DROPBOX_APP_KEY,
+    client_secret:env.DROPBOX_APP_SECRET
+  });
+  const response = await fetch("https://api.dropboxapi.com/oauth2/token",{
+    method:"POST",
+    headers:{"content-type":"application/x-www-form-urlencoded"},
+    body:form
+  });
+  const data:any = await response.json().catch(() => ({}));
+  if (!response.ok || !data.access_token)
+    throw new Error("Không làm mới được kết nối Dropbox: "+safeText(data.error_description || data.error,240));
+  return data.access_token as string;
+}
+async function dropboxPost(token: string, endpoint: string, body: unknown) {
+  const response = await fetch("https://api.dropboxapi.com/2/"+endpoint,{
+    method:"POST",
+    headers:{"authorization":"Bearer "+token,"content-type":"application/json"},
+    body:JSON.stringify(body)
+  });
+  const data:any = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error("Dropbox "+endpoint+" trả lỗi: "+safeText(data.error_summary || response.statusText,240));
+  return data;
+}
+async function dropboxDownload(token: string, path: string) {
+  const response = await fetch("https://content.dropboxapi.com/2/files/download",{
+    method:"POST",
+    headers:{"authorization":"Bearer "+token,"Dropbox-API-Arg":JSON.stringify({path})}
+  });
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    throw new Error("Không tải được Dropbox "+path+": "+safeText(detail || response.statusText,240));
+  }
+  return response;
+}
+async function dropboxUpload(token: string, path: string, contents: BodyInit) {
+  const response = await fetch("https://content.dropboxapi.com/2/files/upload",{
+    method:"POST",
+    headers:{
+      "authorization":"Bearer "+token,
+      "content-type":"application/octet-stream",
+      "Dropbox-API-Arg":JSON.stringify({path,mode:"overwrite",autorename:false,mute:true})
+    },
+    body:contents
+  });
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    throw new Error("Không lưu được Dropbox "+path+": "+safeText(detail || response.statusText,240));
+  }
+}
+
+async function importDropboxSnapshot(env: Env, snapshot: any) {
+  const conversation = snapshot?.conversation;
+  const messages = snapshot?.messages;
+  const importedFiles = snapshot?.attachments;
+  if (!conversation || !Array.isArray(messages) || !Array.isArray(importedFiles))
+    throw new Error("Bản sao Dropbox không đúng định dạng hội thoại.");
+  const conversationId = safeText(conversation.id,50);
+  if (!/^[a-f0-9-]{36}$/i.test(conversationId))
+    throw new Error("Mã hội thoại trong bản sao Dropbox không hợp lệ.");
+  if (messages.length > 500 || importedFiles.length > 1000)
+    throw new Error("Hội thoại vượt giới hạn nhập (500 tin nhắn hoặc 1.000 tệp).");
+  const title = safeText(conversation.title,120).trim() || "Cuộc trò chuyện đã nhập";
+  const createdAt = safeText(conversation.created_at,40) || now();
+  const normalizedMessages: Array<{id:string;role:string;content:string;model:string;created_at:string}> = [];
+  let totalChars = 0;
+  const messageIds = new Set<string>();
+  for (const message of messages) {
+    const messageId = safeText(message?.id,50);
+    const role = message?.role;
+    if (!/^[a-f0-9-]{36}$/i.test(messageId) || messageIds.has(messageId) ||
+        (role !== "user" && role !== "assistant"))
+      throw new Error("Bản sao có tin nhắn không hợp lệ.");
+    const content = safeText(message.content,600000);
+    totalChars += content.length;
+    if (totalChars > 5_000_000) throw new Error("Hội thoại vượt giới hạn nhập 5 triệu ký tự.");
+    normalizedMessages.push({
+      id:messageId, role, content,
+      model:safeText(message.model,100),
+      created_at:safeText(message.created_at,40) || createdAt
+    });
+    messageIds.add(messageId);
+  }
+  const normalizedFiles: Array<{message_id:string;name:string;mime_type:string;size:number;relative_path:string}> = [];
+  for (const file of importedFiles) {
+    const messageId = safeText(file?.message_id,50);
+    const savedName=safeDropboxName(file?.saved_name,120);
+    const relativePath = safeText(file?.relative_path,500) ||
+      (savedName ? "tep_dinh_kem/"+messageId+"/"+savedName : "");
+    const parts = relativePath.replace(/\\/g,"/").split("/");
+    if (!messageIds.has(messageId) || parts.length !== 3 || parts[0] !== "tep_dinh_kem" ||
+        parts[1] !== messageId ||
+        parts.some(part => !part || part === "." || part === ".." || /[<>:"\\|?*\x00-\x1f]/.test(part)))
+      throw new Error("Đường dẫn tệp trong bản sao Dropbox không hợp lệ.");
+    const size = Number(file.size ?? file.bytes);
+    if (!Number.isSafeInteger(size) || size < 0) throw new Error("Kích thước tệp trong bản sao Dropbox không hợp lệ.");
+    normalizedFiles.push({
+      message_id:messageId,
+      name:safeText(file.name,180) || parts[2],
+      mime_type:safeText(file.mime_type,120) || "application/octet-stream",
+      size,
+      relative_path:parts.join("/")
+    });
+  }
+  await ensureFolders(env);
+  await ensureDropboxAttachments(env);
+  const stamp = now();
+  await env.DB.prepare(
+    "INSERT INTO conversations(id,title,folder_id,created_at,updated_at) VALUES(?,?,NULL,?,?) " +
+    "ON CONFLICT(id) DO UPDATE SET title=excluded.title,updated_at=excluded.updated_at " +
+    "WHERE excluded.updated_at>conversations.updated_at"
+  ).bind(conversationId,title,createdAt,safeText(conversation.updated_at,40) || stamp).run();
+  for (let i = 0; i < normalizedMessages.length; i += 100) {
+    const batch = normalizedMessages.slice(i,i + 100).map(message => env.DB.prepare(
+      "INSERT INTO messages(id,conversation_id,role,content,model,created_at) VALUES(?,?,?,?,?,?) " +
+      "ON CONFLICT(id) DO UPDATE SET role=excluded.role,content=excluded.content,model=excluded.model," +
+      "created_at=excluded.created_at WHERE messages.conversation_id=excluded.conversation_id"
+    ).bind(message.id,conversationId,message.role,message.content,message.model,message.created_at));
+    if (batch.length) await env.DB.batch(batch);
+  }
+  for (let i = 0; i < normalizedFiles.length; i += 100) {
+    const batch = normalizedFiles.slice(i,i + 100).map(file => env.DB.prepare(
+      "INSERT INTO dropbox_attachments(id,conversation_id,message_id,name,mime_type,size,relative_path,created_at) " +
+      "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(conversation_id,relative_path) DO UPDATE SET " +
+      "name=excluded.name,mime_type=excluded.mime_type,size=excluded.size,created_at=excluded.created_at " +
+      "WHERE dropbox_attachments.message_id=excluded.message_id"
+    ).bind(id(),conversationId,file.message_id,file.name,file.mime_type,file.size,file.relative_path,stamp));
+    if (batch.length) await env.DB.batch(batch);
+  }
+  return {id:conversationId,messages:normalizedMessages.length,attachments:normalizedFiles.length};
+}
+
+function safeDropboxName(value: unknown, max = 80) {
+  return safeText(value,max).replace(/[<>:"/\\|?*\x00-\x1f]/g,"_").replace(/[. ]+$/g,"").trim() || "chat";
+}
+async function dropboxConversationFolder(
+  token:string,
+  conversation:{id:string;title:string;created_at:string}
+) {
+  try {
+    const index:any = await (await dropboxDownload(token,"/Lich su/index.json")).json();
+    if (!Array.isArray(index)) throw new Error("index.json trong Dropbox không đúng định dạng.");
+    const existing = index.find(entry=>entry?.id===conversation.id);
+    if (existing?.folder && safeDropboxName(existing.folder,180)===existing.folder) return existing.folder;
+  } catch (error) {
+    if (!String((error as Error).message).includes("path/not_found")) throw error;
+  }
+  return safeDropboxName(conversation.created_at.slice(0,10)+"_"+conversation.title,150)+"_"+conversation.id.slice(0,8);
+}
+
+async function deleteAttachmentObjects(env: Env, rows: Array<{ object_key: string }>) {
+  if (!rows.length) return;
+  const filesBucket = env.FILES;
+  // Dropbox holds migrated copies after the R2 binding is removed.
+  if (!filesBucket) return;
+  for (let i = 0; i < rows.length; i += 1000) {
+    await filesBucket.delete(rows.slice(i, i + 1000).map(row => row.object_key));
+  }
+}
+
+async function deleteConversationAttachments(env: Env, conversationId: string) {
+  await ensureAttachments(env);
+  const rows = await env.DB.prepare("SELECT object_key FROM attachments WHERE conversation_id=?")
+    .bind(conversationId).all<{ object_key: string }>();
+  await deleteAttachmentObjects(env, rows.results || []);
+}
+
+function getProv(env: Env, id: string): Prov | null {
+  if (id === "deepseek") return {
+    kind: "openai", label: "DeepSeek", base: "https://api.deepseek.com", key: env.DEEPSEEK_API_KEY || "",
+    def: env.DEEPSEEK_MODEL || "deepseek-flash", fallback: ["deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro"]
+  };
+  if (id === "qwen") return {
+    kind: "openai", label: "Qwen", base: (env.QWEN_BASE_URL || "").replace(/\/+$/, ""), key: env.QWEN_API_KEY || "",
+    def: env.QWEN_MODEL || "qwen-plus", fallback: ["qwen-plus", "qwen-max", "qwen-flash"]
+  };
+  if (id === "glm") return {
+    kind: "openai", label: "GLM (Z.ai)", base: (env.GLM_BASE_URL || "https://api.z.ai/api/paas/v4").replace(/\/+$/, ""), key: env.GLM_API_KEY || "",
+    def: env.GLM_MODEL || "glm-5.2", fallback: ["glm-5.3", "glm-5.2", "glm-5.1"]
+  };
+  if (id === "openai") return {
+    kind: "openai", label: "ChatGPT (OpenAI)", base: (env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, ""), key: env.OPENAI_API_KEY || "",
+    def: env.OPENAI_MODEL || "gpt-5.5", fallback: ["gpt-5.5", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"]
+  };
+  if (id === "claude") return {
+    kind: "anthropic", label: "Claude", base: "https://api.anthropic.com/v1", key: env.ANTHROPIC_API_KEY || "",
+    def: env.CLAUDE_MODEL || "claude-sonnet-5-5", fallback: ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"]
+  };
+  return null;
+}
+const isConfigured = (p: Prov) => !!p.key && !!p.base && !p.base.includes("YOUR_");
+
+async function listModels(p: Prov): Promise<string[]> {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 6000);
+  try {
+    const headers: Record<string, string> = p.kind === "anthropic"
+      ? { "x-api-key": p.key, "anthropic-version": "2023-06-01" }
+      : { "Authorization": "Bearer " + p.key };
+    const r = await fetch(p.base + "/models" + (p.kind === "anthropic" ? "?limit=100" : ""), { headers, signal: ctl.signal });
+    if (!r.ok) return [];
+    const d: any = await r.json();
+    const ids: string[] = (Array.isArray(d?.data) ? d.data : []).map((m: any) => String(m?.id || "")).filter(Boolean);
+    return ids
+      .filter(id => okModel(id) && !/embed|image|cogview|cogvideo|vidu|tts|asr|rerank|whisper|ocr|video|speech|audio|realtime|transcribe|sora|moderation|dall-e|davinci|babbage|instruct|deep-research/i.test(id))
+      .sort().slice(0, 100);
+  } catch { return []; } finally { clearTimeout(timer); }
+}
+
+async function providerCall(env: Env, provider: string, modelWanted: string, messages: Msg[], signal?: AbortSignal, capTok = 0) {
+  const p = getProv(env, provider);
+  if (!p) throw new Error("Model không hợp lệ.");
+  if (!p.key) throw new Error("Chưa cấu hình API Key cho " + p.label + " trên Cloudflare.");
+  if (!p.base || p.base.includes("YOUR_")) throw new Error("Chưa cấu hình QWEN_BASE_URL.");
+  const model = okModel(modelWanted) ? modelWanted : p.def;
+  let maxTok = num(env.MAX_TOKENS, 0); // 0 = khong gioi han (Claude API bat buoc co so nen dung 16384)
+  if (capTok > 0) maxTok = maxTok > 0 ? Math.min(maxTok, capTok) : capTok; // che do Giai thich: chan tra loi qua dai
+
+  let resp: Response;
+  let preParsed: any = null;
+  if (p.kind === "anthropic") {
+    // v3.4.4: system chia 3 nhóm theo thứ tự cố định — rule tĩnh → khối tệp đính kèm (cache TTL 1 giờ) → rule động.
+    // Anthropic Prompt Caching chỉ trúng khi tiền tố giống hệt nhau giữa các lượt, nên tệp phải nằm ở vị trí
+    // bất biến (trước đây nối vào câu nhắn cuối mỗi lượt là nguyên nhân cache luôn trượt).
+    const sysStatic: string[] = [], sysDyn: string[] = [];
+    let fileText = "";
+    for (const m of messages) {
+      if (m.role !== "system") continue;
+      if (m.grp === "file") fileText = String(m.content);
+      else if (m.grp === "dyn") sysDyn.push(String(m.content));
+      else sysStatic.push(String(m.content));
+    }
+    const systemBlocks: any[] = [];
+    if (sysStatic.length) systemBlocks.push({ type: "text", text: sysStatic.join("\n\n"), ...(fileText ? {} : { cache_control: { type: "ephemeral" } }) });
+    if (fileText) systemBlocks.push({ type: "text", text: fileText, cache_control: { type: "ephemeral", ttl: "1h" } });
+    if (sysDyn.length) systemBlocks.push({ type: "text", text: sysDyn.join("\n\n") });
+    const turns: Msg[] = [];
+    const toParts = (c: any): any[] => Array.isArray(c) ? c : [{ type: "text", text: String(c) }];
+    for (const m of messages) {
+      if (m.role === "system" || (typeof m.content === "string" && !m.content.trim())) continue;
+      const role = m.role === "assistant" ? "assistant" : "user";
+      const last = turns[turns.length - 1];
+      if (last && last.role === role) {
+        if (typeof last.content === "string" && typeof m.content === "string") last.content += "\n\n" + m.content;
+        else last.content = [...toParts(last.content), ...toParts(m.content)];
+      } else turns.push({ role, content: m.content });
+    }
+    while (turns.length && turns[0].role !== "user") turns.shift();
+    // Cache toàn bộ context tới message cuối của user (5 phút); khối tệp ở trên đã được cache riêng 1 giờ.
+    if (turns.length > 0) {
+      const lastTurn = turns[turns.length - 1];
+      if (lastTurn.role === "user") {
+        const parts = toParts(lastTurn.content);
+        const lastPart = parts[parts.length - 1];
+        if (lastPart && lastPart.type === "text") {
+          lastPart.cache_control = { type: "ephemeral" };
+        }
+        lastTurn.content = parts;
+      }
+    }
+    // TTL 1 giờ cần beta header riêng; nếu API từ chối tham số cache thì tự hạ về cache 5 phút
+    // thay vì báo lỗi cho người dùng. mode 0 = ttl+beta, mode 1 = ttl không beta, mode 2 = 5 phút.
+    for (let mode = 0; ; mode++) {
+      const blocks = mode < 2 ? systemBlocks : systemBlocks.map(b => (b?.cache_control?.ttl ? { ...b, cache_control: { type: "ephemeral" } } : b));
+      const headers: Record<string, string> = { "x-api-key": p.key, "anthropic-version": "2023-06-01", "content-type": "application/json" };
+      if (mode === 0) headers["anthropic-beta"] = "extended-cache-ttl-2025-04-11";
+      const r = await fetch(p.base + "/messages", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ model, max_tokens: maxTok || 16384, ...(blocks.length ? { system: blocks } : {}), messages: turns }),
+        ...(signal ? { signal } : {})
+      });
+      const rawText = await r.text();
+      let parsed: any;
+      try { parsed = JSON.parse(rawText); } catch { parsed = { error: { message: rawText.slice(0, 1000) } }; }
+      if (mode < 2 && !r.ok && r.status === 400 && /cache|ttl|beta|ephemeral/i.test(String(parsed?.error?.message || ""))) continue;
+      resp = r;
+      preParsed = parsed;
+      break;
+    }
+  } else {
+    resp = await fetch(p.base + "/chat/completions", {
+      method: "POST",
+      headers: { "Authorization": "Bearer " + p.key, "Content-Type": "application/json" },
+      body: JSON.stringify({ model, messages: messages.map(({ grp, ...m }) => m), stream: false, ...(maxTok ? (p.base.includes("api.openai.com") ? { max_completion_tokens: maxTok } : { max_tokens: maxTok }) : {}) }),
+      ...(signal ? { signal } : {})
+    });
+  }
+  let data: any;
+  if (preParsed !== null) {
+    data = preParsed;
+  } else {
+    const raw = await resp.text();
+    try { data = JSON.parse(raw); } catch { data = { error: { message: raw.slice(0, 1000) } }; }
+  }
+  if (!resp.ok) {
+    const detail = data?.error?.message || data?.message || ("HTTP " + resp.status);
+    const money = resp.status === 402 || /insufficient|balance|quota|credit|billing|exceeded/i.test(String(detail));
+    const hasImg = messages.some(m => Array.isArray(m.content));
+    throw new Error("Nhà cung cấp AI trả lỗi: " + detail +
+      (money ? " → Tài khoản " + p.label + " hết số dư/hạn mức: hãy nạp thêm hoặc chọn nhà cung cấp khác." : "") +
+      (hasImg ? " → Model này có thể không đọc được ảnh. Hãy chọn model có khả năng nhìn (Claude, ChatGPT, Qwen-VL, GLM-V...) hoặc bỏ ảnh đi." : ""));
+  }
+  if (p.kind === "anthropic") {
+    const text = (Array.isArray(data?.content) ? data.content : [])
+      .filter((b: any) => b?.type === "text").map((b: any) => b.text).join("");
+    const u = data?.usage;
+    const used = data?.model || model;
+    const truncated = data?.stop_reason === "max_tokens";
+    if (!text && truncated) throw new Error("Câu trả lời bị cắt do chạm giới hạn đầu ra (" + (maxTok || 16384) + " tokens) trước khi có nội dung.");
+    return { text, model: used, truncated, usage: u ? makeAnthropicUsage(env, used, u) : null };
+  }
+  const u = data?.usage;
+  const used = data?.model || model;
+  const text = data?.choices?.[0]?.message?.content ?? "";
+  const truncated = data?.choices?.[0]?.finish_reason === "length";
+  if (!text && truncated) throw new Error("Câu trả lời bị cắt do chạm giới hạn đầu ra của nhà cung cấp trước khi có nội dung (model suy luận có thể dùng hết token).");
+  return { text, model: used, truncated, usage: u ? makeUsage(env, used, u.prompt_tokens || 0, u.completion_tokens || 0) : null };
+}
+
+// ---------- Tac vu nen (hang doi Cloudflare Queues): tiep tuc ca khi dong trinh duyet/mat mang ----------
+type ChatPlan = {
+  provider: string; wantModel: string; conversationId: string; editFromMessageId: string; editIsFirst: boolean;
+  userText: string; historyContent: string; receipts: any[]; persist: boolean; capTok: number;
+  requestedAt: string; title: string; messages: Msg[]; imagesMem: { name: string; mime: string; data: string }[];
+};
+// v3.4.5: luu ban nen gon cac anh vua gui vao D1 sau khi tin nhan da duoc luu thanh cong
+async function saveChatImages(env: Env, conversationId: string, messageId: string, mem: { name: string; mime: string; data: string }[], stamp: string) {
+  if (!mem.length) return;
+  await ensureChatImages(env);
+  await env.DB.prepare("DELETE FROM chat_images WHERE message_id=?").bind(messageId).run();
+  const stmts = mem.map(im => env.DB.prepare(
+    "INSERT INTO chat_images(id,conversation_id,message_id,name,mime,data,created_at) VALUES(?,?,?,?,?,?,?)"
+  ).bind(id(), conversationId, messageId, im.name || "", im.mime, im.data, stamp));
+  await env.DB.batch(stmts);
+  await env.DB.prepare(
+    "DELETE FROM chat_images WHERE conversation_id=? AND rowid NOT IN " +
+    "(SELECT rowid FROM chat_images WHERE conversation_id=? ORDER BY rowid DESC LIMIT 12)"
+  ).bind(conversationId, conversationId).run();
+}
+const JOB_PART_CHARS = 300000;
+const sleepMs = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+let jobsReady = false;
+async function ensureJobs(env: Env) {
+  if (jobsReady) return;
+  await env.DB.prepare(
+    "CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, request_id TEXT UNIQUE, conversation_id TEXT, provider TEXT, model TEXT, " +
+    "status TEXT NOT NULL, persist INTEGER NOT NULL DEFAULT 1, title TEXT, result TEXT, error TEXT, " +
+    "created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT, delivered_at TEXT)"
+  ).run();
+  await env.DB.prepare(
+    "CREATE TABLE IF NOT EXISTS job_parts(job_id TEXT NOT NULL, idx INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(job_id, idx))"
+  ).run();
+  jobsReady = true;
+}
+async function expireIfStale(env: Env, row: any): Promise<{ status: string; error: string } | null> {
+  const age = (iso?: string) => (iso ? Date.now() - Date.parse(iso) : 0);
+  let msg = "";
+  if (row.status === "queued" && age(row.created_at) > 30 * 60 * 1000) msg = "Hàng đợi nền không xử lý yêu cầu này (chưa cấu hình hoặc bị gián đoạn).";
+  if (row.status === "running" && age(row.started_at) > 20 * 60 * 1000) msg = "Quá thời gian xử lý (hơn 20 phút).";
+  if (!msg) return null;
+  await env.DB.prepare("UPDATE jobs SET status='error',error=?,finished_at=? WHERE id=? AND status IN ('queued','running')")
+    .bind(msg, now(), row.id).run();
+  await env.DB.prepare("DELETE FROM job_parts WHERE job_id=?").bind(row.id).run();
+  return { status: "error", error: msg };
+}
+async function sweepJobs(env: Env) {
+  const week = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString();
+  await env.DB.prepare("DELETE FROM jobs WHERE created_at < ?").bind(week).run();
+  await env.DB.prepare("DELETE FROM job_parts WHERE job_id NOT IN (SELECT id FROM jobs)").run();
+  const rows = await env.DB.prepare("SELECT id,status,created_at,started_at FROM jobs WHERE status IN ('queued','running')").all<any>();
+  for (const r of rows.results || []) await expireIfStale(env, r);
+}
+
+async function executeChat(env: Env, plan: ChatPlan, signal?: AbortSignal, isCanceled?: () => Promise<boolean>): Promise<any> {
+  const { provider, conversationId, editFromMessageId, editIsFirst, userText, historyContent, receipts, persist } = plan;
+  const result = await providerCall(env, provider, plan.wantModel, plan.messages, signal, plan.capTok);
+  if (isCanceled && await isCanceled()) throw new DOMException("Đã dừng.", "AbortError");
+  const stamp = now();
+        await recordUsage(env,provider,result.model,result.usage);
+        // Doi chieu so token dau vao nha cung cap bao voi kich thuoc tep: neu qua thap, tep co the bi cat im lang.
+        const sentChars = receipts.reduce((n,r)=>n+r.chars,0);
+        const inTok = Number(result.usage?.input_tokens) || 0;
+        const fileWarning = sentChars > 20000 && inTok > 0 && inTok < sentChars / 12
+          ? "Nhà cung cấp chỉ tính "+inTok.toLocaleString("vi-VN")+" token đầu vào cho "+sentChars.toLocaleString("vi-VN")+" ký tự tệp (thấp bất thường): tệp có thể đã bị cắt bớt phía nhà cung cấp. Hãy thử model khác hoặc gửi từng phần."
+          : "";
+
+        if (persist) {
+          const userMessageId = id(), assistantMessageId = id();
+          const saveUser = env.DB.prepare("INSERT INTO messages(id,conversation_id,role,content,model,created_at) VALUES(?,?,?,?,?,?)")
+            .bind(userMessageId,conversationId,"user",historyContent,provider,plan.requestedAt || stamp);
+          const saveAssistant = env.DB.prepare("INSERT INTO messages(id,conversation_id,role,content,model,created_at) VALUES(?,?,?,?,?,?)")
+            .bind(assistantMessageId,conversationId,"assistant",result.text,result.model,now());
+          if (editFromMessageId) {
+            const title = userText.replace(/\s+/g," ").slice(0,72) || "Cuộc trò chuyện mới";
+            await ensureAttachments(env);
+            const staleFiles = await env.DB.prepare(
+              "SELECT object_key FROM attachments WHERE conversation_id=? AND message_id IN (" +
+              "SELECT id FROM messages WHERE conversation_id=? AND rowid >= " +
+              "(SELECT rowid FROM messages WHERE id=? AND conversation_id=?))"
+            ).bind(conversationId,conversationId,editFromMessageId,conversationId).all<{object_key:string}>();
+            await deleteAttachmentObjects(env,staleFiles.results || []);
+            const stmts = [
+              env.DB.prepare("DELETE FROM chat_images WHERE conversation_id=? AND message_id IN " +
+                "(SELECT id FROM messages WHERE conversation_id=? AND rowid >= " +
+                "(SELECT rowid FROM messages WHERE id=? AND conversation_id=?))")
+                .bind(conversationId,conversationId,editFromMessageId,conversationId),
+              env.DB.prepare("DELETE FROM messages WHERE conversation_id=? AND rowid >= " +
+                "(SELECT rowid FROM messages WHERE id=? AND conversation_id=?)")
+                .bind(conversationId,editFromMessageId,conversationId),
+              editIsFirst
+                ? env.DB.prepare("UPDATE conversations SET title=?,updated_at=? WHERE id=?").bind(title,stamp,conversationId)
+                : env.DB.prepare("UPDATE conversations SET updated_at=? WHERE id=?").bind(stamp,conversationId),
+              saveUser,
+              saveAssistant
+            ];
+            await env.DB.batch(stmts);
+            await saveChatImages(env,conversationId,userMessageId,plan.imagesMem,stamp);
+          } else {
+            const count = await env.DB.prepare(
+              "SELECT COUNT(*) AS n FROM messages WHERE conversation_id=?"
+            ).bind(conversationId).first<{n:number}>();
+            const update = !count || count.n === 0
+              ? env.DB.prepare("UPDATE conversations SET title=?,updated_at=? WHERE id=?")
+                .bind(userText.replace(/\s+/g," ").slice(0,72) || "Cuộc trò chuyện mới",stamp,conversationId)
+              : env.DB.prepare("UPDATE conversations SET updated_at=? WHERE id=?").bind(stamp,conversationId);
+            await env.DB.batch([update,saveUser,saveAssistant]);
+            await saveChatImages(env,conversationId,userMessageId,plan.imagesMem,stamp);
+          }
+          return {reply:result.text,model:result.model,usage:result.usage,truncated:result.truncated,persisted:true,messages:{user_id:userMessageId,assistant_id:assistantMessageId},usd_vnd:num(env.USD_VND,26000),files:receipts,file_warning:fileWarning};
+        }
+        return {reply:result.text,model:result.model,usage:result.usage,truncated:result.truncated,persisted:false,messages:null,usd_vnd:num(env.USD_VND,26000),files:receipts,file_warning:fileWarning};
+}
+
+async function enqueueJob(env: Env, plan: ChatPlan, requestId: string): Promise<Response> {
+  await ensureJobs(env);
+  if (requestId) {
+    const ex = await env.DB.prepare("SELECT id,status FROM jobs WHERE request_id=?").bind(requestId).first<{ id: string; status: string }>();
+    if (ex) return json({ jobId: ex.id, status: ex.status, background: true }, 202);
+  }
+  const jobId = id(), stamp = now();
+  const payload = JSON.stringify(plan);
+  const stmts = [env.DB.prepare(
+    "INSERT INTO jobs(id,request_id,conversation_id,provider,model,status,persist,title,created_at) VALUES(?,?,?,?,?,'queued',?,?,?)"
+  ).bind(jobId, requestId || null, plan.conversationId, plan.provider, plan.wantModel, plan.persist ? 1 : 0, plan.title, stamp)];
+  for (let i = 0, idx = 0; i < payload.length; i += JOB_PART_CHARS, idx++)
+    stmts.push(env.DB.prepare("INSERT INTO job_parts(job_id,idx,data) VALUES(?,?,?)").bind(jobId, idx, payload.slice(i, i + JOB_PART_CHARS)));
+  for (let i = 0; i < stmts.length; i += 4) await env.DB.batch(stmts.slice(i, i + 4));
+  try { await env.JOBS!.send({ jobId }); }
+  catch (e: any) {
+    await env.DB.prepare("UPDATE jobs SET status='error',error=?,finished_at=? WHERE id=?").bind("Không đưa được vào hàng đợi: " + (e?.message || ""), now(), jobId).run();
+    await env.DB.prepare("DELETE FROM job_parts WHERE job_id=?").bind(jobId).run();
+    return json({ error: "Không đưa được yêu cầu vào hàng đợi nền: " + (e?.message || "lỗi không rõ") }, 502);
+  }
+  return json({ jobId, status: "queued", background: true }, 202);
+}
+
+async function runJob(env: Env, jobId: string) {
+  await ensureJobs(env);
+  const upd: any = await env.DB.prepare("UPDATE jobs SET status='running',started_at=? WHERE id=? AND status='queued'").bind(now(), jobId).run();
+  if (!upd?.meta?.changes) return; // da huy hoac da co tien trinh khac nhan
+  const ctl = new AbortController();
+  let stop = false;
+  const pollMs = num(env.JOB_POLL_MS, 3000);
+  const statusNow = async () => (await env.DB.prepare("SELECT status FROM jobs WHERE id=?").bind(jobId).first<{ status: string }>())?.status;
+  (async () => {
+    while (!stop) {
+      await sleepMs(pollMs);
+      if (stop) break;
+      try { if ((await statusNow()) === "canceled") { ctl.abort(); break; } } catch {}
+    }
+  })();
+  try {
+    const rows = await env.DB.prepare("SELECT data FROM job_parts WHERE job_id=? ORDER BY idx ASC").bind(jobId).all<{ data: string }>();
+    const plan: ChatPlan = JSON.parse((rows.results || []).map(r => r.data).join(""));
+    const data = await executeChat(env, plan, ctl.signal, async () => (await statusNow()) === "canceled");
+    await env.DB.prepare("UPDATE jobs SET status='done',result=?,model=?,finished_at=? WHERE id=? AND status='running'")
+      .bind(JSON.stringify(data), data?.model || plan.wantModel, now(), jobId).run();
+  } catch (e: any) {
+    const msg = ctl.signal.aborted ? "Đã dừng." : (e?.message || "Lỗi xử lý.");
+    await env.DB.prepare("UPDATE jobs SET status='error',error=?,finished_at=? WHERE id=? AND status='running'").bind(msg, now(), jobId).run();
+  } finally {
+    stop = true;
+    await env.DB.prepare("DELETE FROM job_parts WHERE job_id=?").bind(jobId).run();
+  }
 }
 
 export default {
@@ -77,33 +871,486 @@ export default {
     const path = url.pathname;
     if (!path.startsWith("/api/")) return env.ASSETS.fetch(request);
     if (request.method === "OPTIONS") return new Response(null, {headers:CORS});
-    // Cổng mật khẩu: không đặt APP_PASSWORD thì từ chối toàn bộ API (an toàn mặc định).
-    if (!env.APP_PASSWORD) return json({error:"Chưa cấu hình APP_PASSWORD trên Cloudflare."},503);
-    const given = request.headers.get("x-app-password") || "";
-    if (!(await safeEqual(given, env.APP_PASSWORD))) return json({error:"Sai hoặc thiếu mật khẩu."},401);
 
     try {
       if (path === "/api/health" && request.method === "GET") {
-        return json({ ok:true, app:"CAD AI Private", date:now() });
+        return json({ ok:true, app:"CAD AI Private", version:APP_VERSION, files_enabled:!!env.FILES, jobs_enabled:!!env.JOBS, date:now() });
+      }
+
+      if (path === "/api/dropbox/status" && request.method === "GET") {
+        await ensureDropboxAuth(env);
+        const connection = await env.DB.prepare("SELECT account_email,updated_at FROM dropbox_connection WHERE id=1")
+          .first<{account_email:string|null;updated_at:string}>();
+        return json({
+          configured:!!(env.DROPBOX_APP_KEY && env.DROPBOX_APP_SECRET && env.DROPBOX_TOKEN_ENCRYPTION_KEY),
+          connected:!!connection,
+          account_email:connection?.account_email || null
+        });
+      }
+
+      if (path === "/api/dropbox/connect" && request.method === "POST") {
+        if (!env.DROPBOX_APP_KEY || !env.DROPBOX_APP_SECRET || !env.DROPBOX_TOKEN_ENCRYPTION_KEY)
+          return json({error:"Dropbox chưa được cấu hình. Hãy thiết lập DROPBOX_APP_KEY, DROPBOX_APP_SECRET và DROPBOX_TOKEN_ENCRYPTION_KEY."},503);
+        const body:any = await request.json().catch(() => null);
+        const state = safeText(body?.state,100);
+        const verifier = safeText(body?.verifier,128);
+        if (!/^[A-Za-z0-9_-]{32,100}$/.test(state) || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier))
+          return json({error:"Thông tin bảo vệ OAuth Dropbox không hợp lệ."},400);
+        await ensureDropboxAuth(env);
+        const expiresAt = new Date(Date.now()+10*60*1000).toISOString();
+        await env.DB.prepare("INSERT OR REPLACE INTO dropbox_oauth_states(state,verifier,expires_at) VALUES(?,?,?)")
+          .bind(state,verifier,expiresAt).run();
+        const callback = url.origin+"/api/dropbox/callback";
+        const challengeBytes = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier));
+        const challenge = bytesToBase64(new Uint8Array(challengeBytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/g,"");
+        const authorize = new URL("https://www.dropbox.com/oauth2/authorize");
+        authorize.search = new URLSearchParams({
+          client_id:env.DROPBOX_APP_KEY,
+          response_type:"code",
+          token_access_type:"offline",
+          code_challenge_method:"S256",
+          code_challenge:challenge,
+          redirect_uri:callback,
+          state,
+          scope:"files.content.read files.content.write files.metadata.write"
+        }).toString();
+        return json({authorization_url:authorize.toString()});
+      }
+
+      if (path === "/api/dropbox/callback" && request.method === "GET") {
+        const state = safeText(url.searchParams.get("state"),100);
+        const code = safeText(url.searchParams.get("code"),2000);
+        const fail = (reason:string) => Response.redirect(
+          url.origin+"/?dropbox=error&reason="+encodeURIComponent(reason),302
+        );
+        if (url.searchParams.has("error")) return fail("authorization_denied");
+        if (!state || !code) return fail("callback_parameters_missing");
+        await ensureDropboxAuth(env);
+        const pending = await env.DB.prepare("SELECT verifier,expires_at FROM dropbox_oauth_states WHERE state=?")
+          .bind(state).first<{verifier:string;expires_at:string}>();
+        await env.DB.prepare("DELETE FROM dropbox_oauth_states WHERE state=?").bind(state).run();
+        if (!pending) return fail("oauth_state_not_found");
+        if (Date.parse(pending.expires_at)<Date.now()) return fail("oauth_state_expired");
+        if (!env.DROPBOX_APP_KEY || !env.DROPBOX_APP_SECRET || !env.DROPBOX_TOKEN_ENCRYPTION_KEY)
+          return fail("worker_secrets_missing");
+        const callback = url.origin+"/api/dropbox/callback";
+        const tokenResponse = await fetch("https://api.dropboxapi.com/oauth2/token",{
+          method:"POST",
+          headers:{"content-type":"application/x-www-form-urlencoded"},
+          body:new URLSearchParams({
+            grant_type:"authorization_code",
+            code,
+            client_id:env.DROPBOX_APP_KEY,
+            client_secret:env.DROPBOX_APP_SECRET,
+            redirect_uri:callback,
+            code_verifier:pending.verifier
+          })
+        });
+        const tokenData:any = await tokenResponse.json().catch(() => ({}));
+        if (!tokenResponse.ok) {
+          const errorCode=safeText(tokenData.error,80).replace(/[^A-Za-z0-9_-]/g,"") || "unknown";
+          return fail("token_exchange_"+errorCode);
+        }
+        if (!tokenData.refresh_token) return fail("refresh_token_missing");
+        const encrypted = await encryptDropboxToken(env,tokenData.refresh_token);
+        await env.DB.prepare(
+          "INSERT INTO dropbox_connection(id,refresh_token,account_email,updated_at) VALUES(1,?,?,?) " +
+          "ON CONFLICT(id) DO UPDATE SET refresh_token=excluded.refresh_token,account_email=excluded.account_email,updated_at=excluded.updated_at"
+        ).bind(encrypted,null,now()).run();
+        return Response.redirect(url.origin+"/?dropbox=connected",302);
+      }
+
+      if (path === "/api/dropbox/disconnect" && request.method === "POST") {
+        let revoked = false;
+        let warning:string|null = null;
+        let token:string|null = null;
+        try { token = await getDropboxAccessToken(env); }
+        catch (error) { warning = safeText((error as Error).message,240); }
+        if (token) {
+          try {
+            const response = await fetch("https://api.dropboxapi.com/2/auth/token/revoke",{
+              method:"POST",headers:{authorization:"Bearer "+token}
+            });
+            if (!response.ok) warning = "Dropbox chưa xác nhận thu hồi token (HTTP "+response.status+").";
+            else revoked = true;
+          } catch (error) { warning = safeText((error as Error).message,240); }
+        }
+        await ensureDropboxAuth(env);
+        await env.DB.prepare("DELETE FROM dropbox_connection WHERE id=1").run();
+        return json({ok:true,revoked,warning});
+      }
+
+      if (path === "/api/dropbox/import" && request.method === "POST") {
+        const token = await getDropboxAccessToken(env);
+        let index:any = [];
+        try {
+          const response = await dropboxDownload(token,"/Lich su/index.json");
+          index = await response.json();
+        } catch (error) {
+          if (!String((error as Error).message).includes("path/not_found")) throw error;
+          return json({imported:0,errors:[]});
+        }
+        if (!Array.isArray(index)) return json({error:"index.json trong Dropbox không đúng định dạng."},400);
+        const result = {imported:0,errors:[] as string[]};
+        for (const entry of index) {
+          const folder = safeDropboxName(entry?.folder,180);
+          if (!entry?.id || !entry?.folder || folder !== entry.folder) {
+            result.errors.push("Bỏ qua mục có tên thư mục không hợp lệ.");
+            continue;
+          }
+          try {
+            const response = await dropboxDownload(token,"/Lich su/"+folder+"/Lich_su.json");
+            const snapshot = await response.json();
+            if (snapshot?.conversation?.id!==entry.id)
+              throw new Error("Mã hội thoại trong index.json không khớp bản sao.");
+            await importDropboxSnapshot(env,snapshot);
+            result.imported++;
+          } catch (error) {
+            result.errors.push(safeText(entry.title || entry.id,100)+": "+safeText((error as Error).message,200));
+          }
+        }
+        return json(result);
+      }
+
+      if (path === "/api/dropbox/sync" && request.method === "POST") {
+        const token = await getDropboxAccessToken(env);
+        const contentLength = Number(request.headers.get("content-length")||0);
+        if (contentLength>95*1024*1024) return json({error:"Tổng tệp gửi lên Dropbox vượt 95 MB mỗi lượt."},413);
+        const form = await request.formData();
+        const conversationId = safeText(form.get("conversationId"),50);
+        if (!/^[a-f0-9-]{36}$/i.test(conversationId)) return json({error:"Mã hội thoại không hợp lệ."},400);
+        const conversation = await env.DB.prepare(
+          "SELECT id,title,created_at,updated_at FROM conversations WHERE id=?"
+        ).bind(conversationId).first<{id:string;title:string;created_at:string;updated_at:string}>();
+        if (!conversation) return json({error:"Không tìm thấy hội thoại cần đồng bộ."},404);
+        const rows = await env.DB.prepare(
+          "SELECT id,role,content,model,created_at FROM messages WHERE conversation_id=? ORDER BY created_at ASC,rowid ASC"
+        ).bind(conversationId).all<{id:string;role:string;content:string;model:string;created_at:string}>();
+        const messages = rows.results || [];
+        if (messages.length>500 || messages.reduce((total,message)=>total+message.content.length,0)>5_000_000)
+          return json({error:"Hội thoại vượt giới hạn đồng bộ Dropbox (500 tin nhắn hoặc 5 triệu ký tự)."},413);
+        const messageIds = new Set(messages.map(message=>message.id));
+        await ensureDropboxAttachments(env);
+        const oldFiles = await env.DB.prepare(
+          "SELECT id,message_id,name,mime_type,size,relative_path,created_at FROM dropbox_attachments WHERE conversation_id=?"
+        ).bind(conversationId).all<{
+          id:string;message_id:string;name:string;mime_type:string;size:number;relative_path:string;created_at:string;
+        }>();
+        const attachments = (oldFiles.results||[]).map(file=>({
+          id:file.id,message_id:file.message_id,name:file.name,mime_type:file.mime_type,size:file.size,
+          relative_path:file.relative_path
+        }));
+        if (attachments.length>1000)
+          return json({error:"Hội thoại vượt giới hạn đồng bộ Dropbox 1.000 tệp."},413);
+        let index:any[]=[];
+        try { index=await (await dropboxDownload(token,"/Lich su/index.json")).json(); }
+        catch (error) { if (!String((error as Error).message).includes("path/not_found")) throw error; }
+        if (!Array.isArray(index)) throw new Error("index.json trong Dropbox không đúng định dạng.");
+        const existingIndex=index.find(item=>item?.id===conversation.id);
+        const folder=existingIndex?.folder && safeDropboxName(existingIndex.folder,180)===existingIndex.folder
+          ? existingIndex.folder
+          : safeDropboxName(conversation.created_at.slice(0,10)+"_"+conversation.title,150)+"_"+conversation.id.slice(0,8);
+        const conversationPath="/Lich su/"+folder;
+        for (const folderPath of ["/Lich su",conversationPath]) {
+          try { await dropboxPost(token,"files/create_folder_v2",{path:folderPath,autorename:false}); }
+          catch (error) { if (!String((error as Error).message).toLowerCase().includes("conflict")) throw error; }
+        }
+        let uploadSpec:any;
+        try { uploadSpec=JSON.parse(safeText(form.get("attachments"),20000)||"[]"); }
+        catch { return json({error:"Danh sách tệp đính kèm không đúng định dạng."},400); }
+        if (!Array.isArray(uploadSpec)||uploadSpec.length>20) return json({error:"Danh sách tệp đính kèm không hợp lệ."},400);
+        let totalBytes = 0;
+        const uploadedRows = [];
+        for (let i=0;i<uploadSpec.length;i++) {
+          const item = uploadSpec[i];
+          const messageId = safeText(item?.message_id,50);
+          const savedName = safeDropboxName(item?.saved_name,120);
+          const file = form.get("file_"+i);
+          if (!messageIds.has(messageId)||!file||!(file instanceof File))
+            return json({error:"Tệp tải lên không khớp với tin nhắn."},400);
+          if (file.size>50*1024*1024) return json({error:"Mỗi tệp Dropbox tối đa 50 MB."},413);
+          totalBytes += file.size;
+          if (totalBytes>90*1024*1024) return json({error:"Tổng dung lượng tệp vượt 90 MB mỗi lượt."},413);
+          const relativePath = "tep_dinh_kem/"+messageId+"/"+savedName;
+          if (attachments.some(old=>old.relative_path===relativePath)) continue;
+          const dropboxPath=conversationPath+"/"+relativePath;
+          const messagePath=dropboxPath.slice(0,dropboxPath.lastIndexOf("/"));
+          try { await dropboxPost(token,"files/create_folder_v2",{path:messagePath,autorename:false}); }
+            catch (error) { if (!String((error as Error).message).toLowerCase().includes("conflict")) throw error; }
+          await dropboxUpload(token,dropboxPath,file.stream());
+          const row = {
+            id:id(),message_id:messageId,name:safeText(item.name,180)||file.name,
+            mime_type:safeText(file.type,120)||"application/octet-stream",size:file.size,
+            relative_path:relativePath,created_at:now()
+          };
+          await env.DB.prepare(
+            "INSERT INTO dropbox_attachments(id,conversation_id,message_id,name,mime_type,size,relative_path,created_at) VALUES(?,?,?,?,?,?,?,?) " +
+            "ON CONFLICT(conversation_id,relative_path) DO UPDATE SET name=excluded.name,mime_type=excluded.mime_type,size=excluded.size,created_at=excluded.created_at " +
+            "WHERE dropbox_attachments.message_id=excluded.message_id"
+          ).bind(row.id,conversationId,row.message_id,row.name,row.mime_type,row.size,row.relative_path,row.created_at).run();
+          attachments.push(row);
+          uploadedRows.push(row);
+        }
+        const snapshot = {
+          conversation,
+          messages,
+          attachments:attachments.filter(file=>messageIds.has(file.message_id)).map(file=>({
+            message_id:file.message_id,name:file.name,saved_name:file.relative_path.split("/").pop(),
+            bytes:file.size,mime_type:file.mime_type,relative_path:file.relative_path
+          }))
+        };
+        const transcript=messages.map(message=>
+          "## "+(message.role==="user"?"Bạn":"CAD AI")+(message.created_at?" · "+message.created_at:"")+"\n\n"+message.content
+        ).join("\n\n---\n\n");
+        await dropboxUpload(token,conversationPath+"/Lich_su.json",JSON.stringify(snapshot,null,2));
+        await dropboxUpload(token,conversationPath+"/Lich_su.txt",transcript);
+        const existing=index.find(item=>item.id===conversation.id);
+        if (existing) { existing.folder=folder;existing.title=conversation.title;existing.updated_at=conversation.updated_at; }
+        else index.push({id:conversation.id,folder,title:conversation.title,created_at:conversation.created_at,updated_at:conversation.updated_at});
+        await dropboxUpload(token,"/Lich su/index.json",JSON.stringify(index,null,2));
+        return json({ok:true,attachments:uploadedRows.length});
+      }
+
+      const dropboxFileId = routeId(path,"dropbox/files");
+      if (dropboxFileId && request.method === "GET") {
+        await ensureDropboxAttachments(env);
+        const file = await env.DB.prepare(
+          "SELECT name,mime_type,relative_path FROM dropbox_attachments WHERE id=?"
+        ).bind(dropboxFileId).first<{name:string;mime_type:string;relative_path:string}>();
+        if (!file) return json({error:"Không tìm thấy tệp Dropbox."},404);
+        const pieces=file.relative_path.split("/");
+        if (pieces.length!==3||pieces[0]!=="tep_dinh_kem"||!/^[a-f0-9-]{36}$/i.test(pieces[1])||
+            pieces.some(part=>!part||part==="."||part===".."))
+          return json({error:"Đường dẫn Dropbox không hợp lệ."},400);
+        const conversation = await env.DB.prepare(
+          "SELECT created_at,title,id FROM conversations WHERE id=(SELECT conversation_id FROM dropbox_attachments WHERE id=?)"
+        ).bind(dropboxFileId).first<{created_at:string;title:string;id:string}>();
+        if (!conversation) return json({error:"Không tìm thấy hội thoại của tệp."},404);
+        const token=await getDropboxAccessToken(env);
+        const folder=await dropboxConversationFolder(token,conversation);
+        const fileResponse=await dropboxDownload(token,"/Lich su/"+folder+"/"+file.relative_path);
+        const fallback=file.name.normalize("NFKD").replace(/[^\x20-\x7E]/g,"_").replace(/["\\]/g,"_");
+        return new Response(fileResponse.body,{
+          headers:{
+            "content-type":file.mime_type||"application/octet-stream",
+            "content-disposition":"attachment; filename=\""+fallback+"\"; filename*=UTF-8''"+encodeURIComponent(file.name),
+            "cache-control":"private, no-store","x-content-type-options":"nosniff"
+          }
+        });
+      }
+
+      if (path === "/api/providers" && request.method === "GET") {
+        const providers = PROVIDER_IDS.map(id => {
+          const p = getProv(env, id)!;
+          return { id, label: p.label, configured: isConfigured(p), default: p.def, models: p.fallback };
+        });
+        return json({ providers });
+      }
+
+      if (path === "/api/models" && request.method === "GET") {
+        const p = getProv(env, url.searchParams.get("provider") || "");
+        if (!p) return json({ error: "Model không hợp lệ." }, 400);
+        if (!isConfigured(p)) return json({ models: p.fallback, live: false });
+        const live = await listModels(p);
+        return json({ models: live.length ? live : p.fallback, live: live.length > 0 });
+      }
+
+      if (path === "/api/limits" && request.method === "PUT") {
+        const body:any = await request.json().catch(() => null);
+        if (!body || typeof body !== "object") return json({ error: "Dữ liệu không hợp lệ." }, 400);
+        await ensureSettings(env);
+        if (body.reset === true) {
+          await env.DB.prepare("DELETE FROM app_settings WHERE key IN (?,?,?,?)").bind(...LIMIT_KEYS).run();
+          return json({ ok: true, reset: true });
+        }
+        const stamp = now();
+        const stmts = [];
+        for (const k of LIMIT_KEYS) {
+          const v = body[k];
+          if (typeof v !== "number" || !Number.isFinite(v) || v < 0)
+            return json({ error: "Giá trị hạn mức phải là số không âm (ô: " + k + ")." }, 400);
+          if (v > LIMIT_MAX[k])
+            return json({ error: "Giá trị hạn mức quá lớn (ô: " + k + ", tối đa " + LIMIT_MAX[k].toLocaleString("en-US") + ")." }, 400);
+          const clean = k.endsWith("_tokens") ? Math.round(v) : Math.round(v * 10000) / 10000;
+          stmts.push(env.DB.prepare(
+            "INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?) " +
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at"
+          ).bind(k, String(clean), stamp));
+        }
+        await env.DB.batch(stmts);
+        return json({ ok: true });
+      }
+
+      if (path === "/api/usage" && request.method === "GET") {
+        await ensureUsage(env);
+        const rows = await env.DB.prepare(
+          "SELECT day,provider,model,requests,input_tokens,output_tokens,cost_usd FROM usage_log " +
+          "WHERE day>=? ORDER BY day DESC, provider, model"
+        ).bind(vnDay(6)).all<{
+          day: string; provider: string; model: string; requests: number;
+          input_tokens: number; output_tokens: number; cost_usd: number;
+        }>();
+        const usageRows = (rows.results || []).map((row: {
+          day: string; provider: string; model: string; requests: number;
+          input_tokens: number; output_tokens: number; cost_usd: number;
+        }) => {
+          const price = priceOf(env, row.model);
+          return {
+            ...row,
+            cost_usd: price
+              ? (row.input_tokens * price.in + row.output_tokens * price.out) / 1e6
+              : null
+          };
+        });
+        const L = await getLimits(env);
+        const today = await todayUsage(env);
+        const month = await monthUsage(env);
+        return json({
+          today,
+          limits: L.daily,
+          month,
+          month_label: vnMonth(),
+          month_limits: L.monthly,
+          limit_source: L.source,
+          max_tokens: num(env.MAX_TOKENS, 0),
+          prices_set: pricesSet(env),
+          usd_vnd: num(env.USD_VND, 26000),
+          unpriced_models: [...new Set([...today.unpriced_models, ...month.unpriced_models])],
+          rows: usageRows
+        });
       }
 
       if (path === "/api/history" && request.method === "GET") {
+        await ensureFolders(env);
         const rows = await env.DB.prepare(
-          "SELECT c.id,c.title,c.created_at,c.updated_at," +
+          "SELECT c.id,c.title,c.folder_id,c.created_at,c.updated_at," +
           "(SELECT COUNT(*) FROM messages m WHERE m.conversation_id=c.id) AS message_count " +
           "FROM conversations c ORDER BY c.updated_at DESC LIMIT 200"
         ).all();
         return json({ conversations: rows.results || [] });
       }
 
-      if (path === "/api/history" && request.method === "POST") {
-        const body:any = await request.json();
-        const cid = id(), stamp = now();
-        const title = safeText(body.title, 120) || "Cuộc trò chuyện mới";
+      if (path === "/api/history/import" && request.method === "POST") {
+        const body:any = await request.json().catch(() => null);
+        const conversation = body?.conversation;
+        const messages = body?.messages;
+        const importedFiles = body?.attachments;
+        if (!conversation || !Array.isArray(messages) || !Array.isArray(importedFiles))
+          return json({error:"Bản sao Dropbox không đúng định dạng hội thoại."},400);
+        const conversationId = safeText(conversation.id,50);
+        if (!/^[a-f0-9-]{36}$/i.test(conversationId))
+          return json({error:"Mã hội thoại trong bản sao Dropbox không hợp lệ."},400);
+        if (messages.length > 500 || importedFiles.length > 1000)
+          return json({error:"Hội thoại vượt giới hạn nhập (500 tin nhắn hoặc 1.000 tệp)."},413);
+        const title = safeText(conversation.title,120).trim() || "Cuộc trò chuyện đã nhập";
+        const createdAt = safeText(conversation.created_at,40) || now();
+        const normalizedMessages: Array<{id:string;role:string;content:string;model:string;created_at:string}> = [];
+        let totalChars = 0;
+        const messageIds = new Set<string>();
+        for (const message of messages) {
+          const messageId = safeText(message?.id,50);
+          const role = message?.role;
+          if (!/^[a-f0-9-]{36}$/i.test(messageId) || messageIds.has(messageId) ||
+              (role !== "user" && role !== "assistant"))
+            return json({error:"Bản sao có tin nhắn không hợp lệ."},400);
+          const content = safeText(message.content,600000);
+          totalChars += content.length;
+          if (totalChars > 5_000_000)
+            return json({error:"Hội thoại vượt giới hạn nhập 5 triệu ký tự."},413);
+          normalizedMessages.push({
+            id:messageId, role, content,
+            model:safeText(message.model,100),
+            created_at:safeText(message.created_at,40) || createdAt
+          });
+          messageIds.add(messageId);
+        }
+        const normalizedFiles: Array<{message_id:string;name:string;mime_type:string;size:number;relative_path:string}> = [];
+        for (const file of importedFiles) {
+          const messageId = safeText(file?.message_id,50);
+          const relativePath = safeText(file?.relative_path,500);
+          const parts = relativePath.replace(/\\/g,"/").split("/");
+          if (!messageIds.has(messageId) || parts.length !== 3 || parts[0] !== "tep_dinh_kem" ||
+              parts[1] !== messageId ||
+              parts.some(part => !part || part === "." || part === ".." || /[<>:"\\|?*\x00-\x1f]/.test(part)))
+            return json({error:"Đường dẫn tệp trong bản sao Dropbox không hợp lệ."},400);
+          const size = Number(file.size);
+          if (!Number.isSafeInteger(size) || size < 0)
+            return json({error:"Kích thước tệp trong bản sao Dropbox không hợp lệ."},400);
+          normalizedFiles.push({
+            message_id:messageId,
+            name:safeText(file.name,180) || parts[2],
+            mime_type:safeText(file.mime_type,120) || "application/octet-stream",
+            size,
+            relative_path:parts.join("/")
+          });
+        }
+        await ensureFolders(env);
+        await ensureDropboxAttachments(env);
+        const stamp = now();
         await env.DB.prepare(
-          "INSERT INTO conversations(id,title,created_at,updated_at) VALUES(?,?,?,?)"
-        ).bind(cid,title,stamp,stamp).run();
-        return json({ id:cid,title,created_at:stamp,updated_at:stamp },201);
+          "INSERT INTO conversations(id,title,folder_id,created_at,updated_at) VALUES(?,?,NULL,?,?) " +
+          "ON CONFLICT(id) DO UPDATE SET title=excluded.title,updated_at=excluded.updated_at " +
+          "WHERE excluded.updated_at>conversations.updated_at"
+        ).bind(conversationId,title,createdAt,safeText(conversation.updated_at,40) || stamp).run();
+        for (let i = 0; i < normalizedMessages.length; i += 100) {
+          const batch = normalizedMessages.slice(i,i + 100).map(message => env.DB.prepare(
+            "INSERT INTO messages(id,conversation_id,role,content,model,created_at) VALUES(?,?,?,?,?,?) " +
+            "ON CONFLICT(id) DO UPDATE SET role=excluded.role,content=excluded.content,model=excluded.model," +
+            "created_at=excluded.created_at WHERE messages.conversation_id=excluded.conversation_id"
+          ).bind(message.id,conversationId,message.role,message.content,message.model,message.created_at));
+          if (batch.length) await env.DB.batch(batch);
+        }
+        for (let i = 0; i < normalizedFiles.length; i += 100) {
+          const batch = normalizedFiles.slice(i,i + 100).map(file => env.DB.prepare(
+            "INSERT INTO dropbox_attachments(id,conversation_id,message_id,name,mime_type,size,relative_path,created_at) " +
+            "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(conversation_id,relative_path) DO UPDATE SET " +
+            "name=excluded.name,mime_type=excluded.mime_type,size=excluded.size,created_at=excluded.created_at " +
+            "WHERE dropbox_attachments.message_id=excluded.message_id"
+          ).bind(id(),conversationId,file.message_id,file.name,file.mime_type,file.size,file.relative_path,stamp));
+          if (batch.length) await env.DB.batch(batch);
+        }
+        return json({ok:true,id:conversationId,messages:normalizedMessages.length,attachments:normalizedFiles.length});
+      }
+
+      if (path === "/api/history" && request.method === "POST") {
+        const body:any = await request.json().catch(() => ({}));
+        await ensureFolders(env);
+        const cid = id(), stamp = now();
+        const title = safeText(body?.title, 120) || "Cuộc trò chuyện mới";
+        const fid = typeof body?.folder_id === "string" && body.folder_id ? body.folder_id.slice(0, 50) : null;
+        if (fid && !(await folderExists(env, fid))) return json({ error: "Thư mục không tồn tại." }, 404);
+        await env.DB.prepare(
+          "INSERT INTO conversations(id,title,folder_id,created_at,updated_at) VALUES(?,?,?,?,?)"
+        ).bind(cid,title,fid,stamp,stamp).run();
+        return json({ id:cid,title,folder_id:fid,created_at:stamp,updated_at:stamp },201);
+      }
+
+      if (path === "/api/history/record-large" && request.method === "POST") {
+        const body:any = await request.json().catch(() => ({}));
+        const conversationId=safeText(body?.conversationId,50);
+        const userContent=safeText(body?.userContent,5000).trim();
+        const assistantContent=safeText(body?.assistantContent,5000).trim();
+        if (!/^[a-f0-9-]{36}$/i.test(conversationId) || !userContent || !assistantContent)
+          return json({error:"Thông tin lưu phiên xử lý file lớn không hợp lệ."},400);
+        const conversation=await env.DB.prepare("SELECT id FROM conversations WHERE id=?")
+          .bind(conversationId).first<{id:string}>();
+        if (!conversation) return json({error:"Không tìm thấy hội thoại để lưu kết quả."},404);
+        const userMessageId=id(),assistantMessageId=id(),stamp=now();
+        const count=await env.DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE conversation_id=?")
+          .bind(conversationId).first<{n:number}>();
+        const title=userContent.replace(/\s+/g," ").slice(0,72)||"Xử lý file AutoLISP lớn";
+        const provider=safeText(body?.provider,20);
+        const model=safeText(body?.model,100);
+        await env.DB.batch([
+          !count||count.n===0
+            ? env.DB.prepare("UPDATE conversations SET title=?,updated_at=? WHERE id=?").bind(title,stamp,conversationId)
+            : env.DB.prepare("UPDATE conversations SET updated_at=? WHERE id=?").bind(stamp,conversationId),
+          env.DB.prepare("INSERT INTO messages(id,conversation_id,role,content,model,created_at) VALUES(?,?,?,?,?,?)")
+            .bind(userMessageId,conversationId,"user",userContent,provider,stamp),
+          env.DB.prepare("INSERT INTO messages(id,conversation_id,role,content,model,created_at) VALUES(?,?,?,?,?,?)")
+            .bind(assistantMessageId,conversationId,"assistant",assistantContent,model,now())
+        ]);
+        return json({ok:true,messages:{user_id:userMessageId,assistant_id:assistantMessageId}});
       }
 
       const historyId = routeId(path,"history");
@@ -113,33 +1360,293 @@ export default {
         ).bind(historyId).first();
         if (!conversation) return json({error:"Không tìm thấy hội thoại."},404);
         const rows = await env.DB.prepare(
-          "SELECT id,role,content,model,created_at FROM messages WHERE conversation_id=? ORDER BY created_at ASC"
+          "SELECT id,role,content,model,created_at FROM messages WHERE conversation_id=? ORDER BY created_at ASC,rowid ASC"
         ).bind(historyId).all();
-        return json({ conversation, messages: rows.results || [] });
+        await ensureAttachments(env);
+        const files = env.FILES ? await env.DB.prepare(
+          "SELECT id,message_id,name,mime_type,size,created_at FROM attachments WHERE conversation_id=? ORDER BY created_at ASC"
+        ).bind(historyId).all<{
+          id:string; message_id:string; name:string; mime_type:string; size:number; created_at:string;
+        }>() : { results: [] };
+        await ensureDropboxAttachments(env);
+        const dropboxFiles = await env.DB.prepare(
+          "SELECT id,message_id,name,mime_type,size,relative_path,created_at FROM dropbox_attachments " +
+          "WHERE conversation_id=? ORDER BY created_at ASC"
+        ).bind(historyId).all<{
+          id:string; message_id:string; name:string; mime_type:string; size:number;
+          relative_path:string; created_at:string;
+        }>();
+        const byMessage = new Map<string, Array<{
+          id:string;name:string;mime_type:string;size:number;created_at:string;
+          storage?:string;relative_path?:string;
+        }>>();
+        for (const file of files.results || []) {
+          const list = byMessage.get(file.message_id) || [];
+          list.push({ id:file.id,name:file.name,mime_type:file.mime_type,size:file.size,created_at:file.created_at });
+          byMessage.set(file.message_id,list);
+        }
+        for (const file of dropboxFiles.results || []) {
+          const list = byMessage.get(file.message_id) || [];
+          list.push({
+            id:file.id,name:file.name,mime_type:file.mime_type,size:file.size,
+            created_at:file.created_at,storage:"dropbox",relative_path:file.relative_path
+          });
+          byMessage.set(file.message_id,list);
+        }
+        await ensureChatImages(env);
+        const chatImgRows = await env.DB.prepare(
+          "SELECT message_id,mime,data FROM chat_images WHERE conversation_id=? ORDER BY rowid ASC LIMIT 12"
+        ).bind(historyId).all<{ message_id: string; mime: string; data: string }>();
+        const imgByMessage = new Map<string, Array<{ mime: string; data: string }>>();
+        for (const im of chatImgRows.results || []) {
+          const list = imgByMessage.get(im.message_id) || [];
+          list.push({ mime: im.mime, data: im.data });
+          imgByMessage.set(im.message_id, list);
+        }
+        const messages = (rows.results || []).map((message:any) => ({
+          ...message, attachments:byMessage.get(message.id) || [], images:imgByMessage.get(message.id) || []
+        }));
+        return json({ conversation, messages });
       }
       if (historyId && request.method === "PATCH") {
-        const body:any = await request.json();
-        const title = safeText(body.title,120).trim();
-        if (!title) return json({error:"Tiêu đề không được để trống."},400);
-        await env.DB.prepare("UPDATE conversations SET title=?,updated_at=? WHERE id=?")
-          .bind(title,now(),historyId).run();
+        const body:any = await request.json().catch(() => null);
+        if (!body || typeof body !== "object") return json({error:"Dữ liệu không hợp lệ."},400);
+        await ensureFolders(env);
+        const hasTitle = typeof body.title === "string", hasFolder = "folder_id" in body;
+        if (!hasTitle && !hasFolder) return json({error:"Không có gì để cập nhật."},400);
+        if (hasTitle) {
+          const title = safeText(body.title,120).trim();
+          if (!title) return json({error:"Tiêu đề không được để trống."},400);
+          await env.DB.prepare("UPDATE conversations SET title=?,updated_at=? WHERE id=?")
+            .bind(title,now(),historyId).run();
+        }
+        if (hasFolder) {
+          const fid = typeof body.folder_id === "string" && body.folder_id ? body.folder_id.slice(0,50) : null;
+          if (fid && !(await folderExists(env, fid))) return json({error:"Thư mục không tồn tại."},404);
+          await env.DB.prepare("UPDATE conversations SET folder_id=? WHERE id=?").bind(fid,historyId).run();
+        }
         return json({ok:true});
       }
       if (historyId && request.method === "DELETE") {
+        await deleteConversationAttachments(env,historyId);
+        await ensureChatImages(env);
+        await env.DB.prepare("DELETE FROM chat_images WHERE conversation_id=?").bind(historyId).run();
         await env.DB.prepare("DELETE FROM messages WHERE conversation_id=?").bind(historyId).run();
         await env.DB.prepare("DELETE FROM conversations WHERE id=?").bind(historyId).run();
         return json({ok:true});
       }
 
+      const attachmentId = routeId(path,"attachments");
+      if (attachmentId && request.method === "GET") {
+        const filesBucket = env.FILES;
+        if (!filesBucket) return json({error:"Kho tệp R2 chưa được cấu hình. Hãy thêm binding FILES trong Wrangler."},503);
+        await ensureAttachments(env);
+        const file = await env.DB.prepare(
+          "SELECT name,mime_type,object_key FROM attachments WHERE id=?"
+        ).bind(attachmentId).first<{name:string;mime_type:string;object_key:string}>();
+        if (!file) return json({error:"Không tìm thấy tệp đính kèm."},404);
+        const object = await filesBucket.get(file.object_key);
+        if (!object) return json({error:"Tệp không còn trong kho R2."},404);
+        const fileName = file.name.replace(/[\r\n"\\]/g,"_").slice(0,180) || "tep_dinh_kem";
+        const fallbackName = fileName.normalize("NFKD").replace(/[^\x20-\x7E]/g,"_").replace(/["\\]/g,"_");
+        const encodedName = encodeURIComponent(file.name).replace(/[!'()*]/g,char =>
+          "%"+char.charCodeAt(0).toString(16).toUpperCase()
+        );
+        return new Response(object.body,{
+          headers:{
+            "content-type":file.mime_type || "application/octet-stream",
+            "content-disposition":"attachment; filename=\""+fallbackName+"\"; filename*=UTF-8''"+encodedName,
+            "cache-control":"private, no-store",
+            "x-content-type-options":"nosniff"
+          }
+        });
+      }
+      if (path === "/api/attachments" && request.method === "POST") {
+        const filesBucket = env.FILES;
+        if (!filesBucket) return json({error:"Kho tệp R2 chưa được cấu hình. Tạo bucket rồi thêm binding FILES trong Wrangler."},503);
+        const length = Number(request.headers.get("content-length") || 0);
+        if (length > 52 * 1024 * 1024) return json({error:"Yêu cầu tải lên vượt 52 MB."},413);
+        const form = await request.formData();
+        const conversationId = safeText(form.get("conversationId"),50);
+        const messageId = safeText(form.get("messageId"),50);
+        const upload = form.get("file");
+        if (!(upload instanceof File)) return json({error:"Thiếu tệp tải lên."},400);
+        if (upload.size > 50 * 1024 * 1024) return json({error:"Mỗi tệp lưu trữ tối đa 50 MB."},413);
+        if (!/^[a-f0-9-]{36}$/i.test(conversationId) || !/^[a-f0-9-]{36}$/i.test(messageId))
+          return json({error:"Mã hội thoại hoặc tin nhắn không hợp lệ."},400);
+        const exists = await env.DB.prepare(
+          "SELECT m.id FROM messages m JOIN conversations c ON c.id=m.conversation_id " +
+          "WHERE m.id=? AND m.conversation_id=? AND m.role='user'"
+        ).bind(messageId,conversationId).first();
+        if (!exists) return json({error:"Không tìm thấy tin nhắn người dùng để gắn tệp."},404);
+        await ensureAttachments(env);
+        const attachmentId = id(), stamp = now(), objectKey = "conversations/"+conversationId+"/"+attachmentId;
+        const name = safeText(upload.name,180).replace(/[\\/\r\n\x00-\x1f]/g,"_") || "tep_dinh_kem";
+        const rawMime = safeText(upload.type,120).split(";")[0].trim();
+        const mime = /^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+$/.test(rawMime)
+          ? rawMime : "application/octet-stream";
+        const duplicate = await env.DB.prepare(
+          "SELECT id,name,mime_type,size,created_at FROM attachments " +
+          "WHERE conversation_id=? AND message_id=? AND name=? AND size=? LIMIT 1"
+        ).bind(conversationId,messageId,name,upload.size).first<{
+          id:string; name:string; mime_type:string; size:number; created_at:string;
+        }>();
+        if (duplicate) return json({...duplicate,duplicate:true});
+        await filesBucket.put(objectKey,upload.stream(),{
+          httpMetadata:{contentType:mime},
+          customMetadata:{conversationId,messageId,attachmentId}
+        });
+        try {
+          await env.DB.prepare(
+            "INSERT INTO attachments(id,conversation_id,message_id,name,mime_type,size,object_key,created_at) VALUES(?,?,?,?,?,?,?,?)"
+          ).bind(attachmentId,conversationId,messageId,name,mime,upload.size,objectKey,stamp).run();
+        } catch (error) {
+          await filesBucket.delete(objectKey);
+          throw error;
+        }
+        return json({id:attachmentId,name,mime_type:mime,size:upload.size,created_at:stamp},201);
+      }
+
+      if (path === "/api/folders" && request.method === "GET") {
+        await ensureFolders(env);
+        const rows = await env.DB.prepare(
+          "SELECT f.id,f.name,f.created_at,f.updated_at," +
+          "(SELECT COUNT(*) FROM conversations c WHERE c.folder_id=f.id) AS chat_count " +
+          "FROM folders f ORDER BY f.created_at ASC LIMIT 200"
+        ).all();
+        return json({ folders: rows.results || [] });
+      }
+      if (path === "/api/folders" && request.method === "POST") {
+        const body:any = await request.json().catch(() => null);
+        const name = safeText(body?.name, 60).replace(/\s+/g, " ").trim();
+        if (!name) return json({ error: "Tên thư mục không được để trống." }, 400);
+        await ensureFolders(env);
+        const cnt = await env.DB.prepare("SELECT COUNT(*) AS n FROM folders").first<{ n: number }>();
+        if ((cnt?.n ?? 0) >= 100) return json({ error: "Đã đạt tối đa 100 thư mục." }, 400);
+        const fid = id(), stamp = now();
+        await env.DB.prepare("INSERT INTO folders(id,name,created_at,updated_at) VALUES(?,?,?,?)")
+          .bind(fid, name, stamp, stamp).run();
+        return json({ id: fid, name, created_at: stamp, updated_at: stamp, chat_count: 0 }, 201);
+      }
+      const folderId = routeId(path, "folders");
+      if (folderId && request.method === "PATCH") {
+        const body:any = await request.json().catch(() => null);
+        const name = safeText(body?.name, 60).replace(/\s+/g, " ").trim();
+        if (!name) return json({ error: "Tên thư mục không được để trống." }, 400);
+        await ensureFolders(env);
+        if (!(await folderExists(env, folderId))) return json({ error: "Thư mục không tồn tại." }, 404);
+        await env.DB.prepare("UPDATE folders SET name=?,updated_at=? WHERE id=?").bind(name, now(), folderId).run();
+        return json({ ok: true });
+      }
+      if (folderId && request.method === "DELETE") {
+        await ensureFolders(env);
+        const withChats = url.searchParams.get("chats") === "1";
+        const stmts = withChats
+          ? [
+              env.DB.prepare("DELETE FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE folder_id=?)").bind(folderId),
+              env.DB.prepare("DELETE FROM conversations WHERE folder_id=?").bind(folderId),
+              env.DB.prepare("DELETE FROM folders WHERE id=?").bind(folderId)
+            ]
+          : [
+              env.DB.prepare("UPDATE conversations SET folder_id=NULL WHERE folder_id=?").bind(folderId),
+              env.DB.prepare("DELETE FROM folders WHERE id=?").bind(folderId)
+            ];
+        if (withChats) {
+          const conversations = await env.DB.prepare("SELECT id FROM conversations WHERE folder_id=?")
+            .bind(folderId).all<{id:string}>();
+          for (const conversation of conversations.results || [])
+            await deleteConversationAttachments(env,conversation.id);
+        }
+        await env.DB.batch(stmts);
+        return json({ ok: true });
+      }
+
       if (path === "/api/chat" && request.method === "POST") {
         const body:any = await request.json();
-        const provider = body.provider === "qwen" ? "qwen" : "deepseek";
+        const provider = safeText(body.provider, 20);
+        if (!PROVIDER_IDS.includes(provider)) return json({ error: "Model không hợp lệ." }, 400);
+        const wantModel = safeText(body.model, 100).trim();
+        const answerMode = body.mode === "explain" ? "explain" : "code";
         const conversationId = safeText(body.conversationId,50);
-        const userText = safeText(body.message,30000).trim();
-        const history = Array.isArray(body.history) ? body.history.slice(-20).map((m:any)=>({
+        const editFromMessageId = safeText(body.editFromMessageId, 50);
+        const maxMsg = num(env.MAX_MESSAGE_CHARS, 600000);
+        const maxTextFile = num(env.MAX_TEXT_FILE_CHARS, 3000000);
+        if (typeof body.message === "string" && body.message.length > maxMsg)
+          return json({error:"Nội dung gửi lên quá dài ("+body.message.length.toLocaleString("en-US")+" ký tự, tối đa "+maxMsg.toLocaleString("en-US")+"). Hãy chia nhỏ file hoặc tăng MAX_MESSAGE_CHARS."},413);
+        let userText = safeText(body.message,maxMsg).trim();
+        const historyContent = typeof body.historyContent === "string"
+          ? body.historyContent
+          : userText;
+        if (historyContent.length > maxMsg)
+          return json({error:"Nội dung chat và tệp đính kèm quá dài ("+historyContent.length.toLocaleString("en-US")+" ký tự, tối đa "+maxMsg.toLocaleString("en-US")+"). Hãy chia nhỏ file."},413);
+        const textFiles: { name: string; text: string }[] = [];
+        let totalTextFileChars = 0;
+        if (Array.isArray(body.textFiles)) {
+          if (body.textFiles.length > 10) return json({error:"Tối đa 10 tệp văn bản mỗi lần gửi."},400);
+          for (const file of body.textFiles) {
+            if (typeof file?.text !== "string") return json({error:"Nội dung tệp văn bản không hợp lệ."},400);
+            const name = safeText(file.name,120).replace(/[\\/\r\n]/g,"_") || "Noi_dung.txt";
+            totalTextFileChars += file.text.length;
+            if (file.text.length > maxTextFile || totalTextFileChars > maxTextFile)
+              return json({error:"Tệp văn bản quá dài ("+totalTextFileChars.toLocaleString("en-US")+" ký tự, tối đa "+maxTextFile.toLocaleString("en-US")+"). Hãy chia nhỏ nội dung."},413);
+            textFiles.push({ name, text: file.text });
+          }
+        }
+        const images: { mime: string; data: string }[] = [];
+        const memImages: { name: string; mime: string; data: string }[] = [];
+        {
+          let total = 0;
+          for (const im of (Array.isArray(body.images) ? body.images.slice(0, 8) : [])) {
+            const mime = typeof im?.mime === "string" ? im.mime : "";
+            const data = typeof im?.data === "string" ? im.data : "";
+            if (!/^image\/(jpeg|png|webp|gif)$/.test(mime) || !data) continue;
+            if (data.length > 8000000) return json({error:"Một ảnh quá lớn (trên khoảng 6MB). Hãy chọn ảnh nhỏ hơn."},413);
+            if (!/^[A-Za-z0-9+/=]+$/.test(data)) return json({error:"Dữ liệu ảnh không hợp lệ."},400);
+            total += data.length;
+            images.push({ mime, data });
+            // v3.4.5: ban nen gon (mem) do trinh duyet tao san — dung de luu lai va AI xem lai o cac luot sau
+            const memMime = typeof im?.mem?.mime === "string" ? im.mem.mime : "";
+            const memData = typeof im?.mem?.data === "string" ? im.mem.data : "";
+            if (/^image\/(jpeg|png|webp)$/.test(memMime) && /^[A-Za-z0-9+/=]+$/.test(memData) && memData.length <= 1000000)
+              memImages.push({ name: safeText(im?.name, 120).replace(/[\\/\r\n]/g, "_"), mime: memMime, data: memData });
+          }
+          if (total > 20000000) return json({error:"Tổng dung lượng ảnh quá lớn. Hãy gửi ít ảnh hơn."},413);
+        }
+        if (images.length && provider === "deepseek")
+          return json({error:"Model DeepSeek đang chọn không được xác nhận hỗ trợ ảnh. Để tránh AI đoán nội dung, ảnh chưa được gửi. Hãy chuyển sang Claude hoặc ChatGPT (OpenAI), rồi gửi lại."},400);
+        if (!userText && images.length && !textFiles.length) userText = "Hãy xem và phân tích ảnh đính kèm.";
+        if (!userText && textFiles.length) userText = "Hãy đọc kỹ tệp văn bản đính kèm và thực hiện yêu cầu trong đó.";
+        // v3.4.4: Tự động khôi phục mọi tệp văn bản/LISP và nội dung dài đã gửi trong lịch sử (SQLite D1)
+        // để AI nhớ được ở mọi lượt sau, kể cả khi mở hội thoại trên máy khác. Trùng tên thì giữ bản mới gửi.
+        {
+          const prevUserMsgs = await env.DB.prepare(
+            "SELECT content FROM messages WHERE conversation_id=? AND role='user' ORDER BY rowid DESC LIMIT 40"
+          ).bind(conversationId).all<{ content: string }>();
+          const seenNames = new Set(textFiles.map(f => f.name));
+          for (const msg of prevUserMsgs.results || []) {
+            const extracted = extractFilesFromContent(msg.content);
+            for (const file of extracted) {
+              if (!seenNames.has(file.name) && (totalTextFileChars + file.text.length <= maxTextFile)) {
+                seenNames.add(file.name);
+                textFiles.push(file);
+                totalTextFileChars += file.text.length;
+              }
+            }
+          }
+        }
+        // v3.4.5: nap lai cac anh da gui truoc do trong hoi thoai (ban nen gon trong D1) — AI luon con nhin thay anh
+        let pastImages: { name: string; mime: string; data: string }[] = [];
+        if (provider !== "deepseek") {
+          await ensureChatImages(env);
+          const imgRows = await env.DB.prepare(
+            "SELECT name,mime,data FROM chat_images WHERE conversation_id=? ORDER BY rowid DESC LIMIT 12"
+          ).bind(conversationId).all<{ name: string; mime: string; data: string }>();
+          pastImages = (imgRows.results || []).reverse();
+        }
+        const history = Array.isArray(body.history) ? trimHistory(body.history.slice(-40).map((m:any)=>({
           role: m.role === "assistant" ? "assistant" : "user",
-          content: safeText(m.content,30000)
-        })) : [];
+          content: safeText(stripFileBodies(typeof m.content === "string" ? m.content : ""),30000)
+        })), num(env.MAX_HISTORY_MSGS,10), num(env.MAX_HISTORY_CHARS,24000)) : [];
         const persist = body.persist !== false;
         if (!userText) return json({error:"Nội dung yêu cầu đang trống."},400);
         if (!conversationId) return json({error:"Thiếu mã hội thoại."},400);
@@ -147,38 +1654,140 @@ export default {
         const exists = await env.DB.prepare("SELECT id FROM conversations WHERE id=?")
           .bind(conversationId).first();
         if (!exists) return json({error:"Hội thoại không tồn tại."},404);
+        let editIsFirst = false;
+        if (editFromMessageId) {
+          if (!persist) return json({error:"Không thể sửa tin nhắn đã lưu khi đang tắt lưu lịch sử."},400);
+          const target = await env.DB.prepare("SELECT role FROM messages WHERE id=? AND conversation_id=?")
+            .bind(editFromMessageId,conversationId).first<{role:string}>();
+          if (!target) return json({error:"Tin nhắn cần sửa không còn trong lịch sử."},404);
+          if (target.role !== "user") return json({error:"Chỉ có thể sửa tin nhắn của bạn."},400);
+          const before = await env.DB.prepare(
+            "SELECT COUNT(*) AS n FROM messages WHERE conversation_id=? AND rowid < " +
+            "(SELECT rowid FROM messages WHERE id=? AND conversation_id=?)"
+          ).bind(conversationId,editFromMessageId,conversationId).first<{n:number}>();
+          editIsFirst = (before?.n ?? 0) === 0;
+        }
 
         const system = {
           role:"system",
-          content:"Bạn là trợ lý lập trình AutoLISP, ưu tiên AutoCAD LT 2025. Trả lời bằng tiếng Việt. Không tự nhận code đã chạy thành công nếu chưa được kiểm thử trong AutoCAD. Khi sửa code, giữ nguyên chức năng hiện có trừ khi người dùng yêu cầu thay đổi. Luôn đặt toàn bộ code AutoLISP hoàn chỉnh trong đúng MỘT khối ```lisp ... ```, phần giải thích ngắn để bên ngoài khối. Kiểm tra dữ liệu đầu vào, bắt lỗi bằng vl-catch-all-apply khi cần, kiểm tra cặp ngoặc trước khi trả lời. Dùng tiếng Việt không dấu trong chuỗi hiển thị (princ, prompt, alert) và comment để tránh lỗi mã hóa khi nạp file .lsp."
+          content:"Bạn là trợ lý lập trình AutoLISP, ưu tiên AutoCAD LT 2025. Trả lời bằng tiếng Việt. Không tự nhận code đã chạy thành công nếu chưa được kiểm thử trong AutoCAD. Khi sửa code, giữ nguyên chức năng hiện có trừ khi người dùng yêu cầu thay đổi. Luôn đặt toàn bộ code AutoLISP hoàn chỉnh trong đúng MỘT khối ```lisp ... ```, phần giải thích ngắn để bên ngoài khối. Kiểm tra dữ liệu đầu vào, bắt lỗi bằng vl-catch-all-apply khi cần, kiểm tra cặp ngoặc trước khi trả lời. Dùng tiếng Việt không dấu trong chuỗi hiển thị (princ, prompt, alert) và comment để tránh lỗi mã hóa khi nạp file .lsp. Phần phân tích và giải thích viết bằng Markdown gọn gàng như một chuyên gia đang tư vấn: mở đầu bằng 1-2 câu kết luận, dùng tiêu đề ngắn (##), gạch đầu dòng, **in đậm** ý chính, dùng bảng khi so sánh; không chép lại code ngoài khối code. Nếu người dùng gửi ảnh, tệp văn bản hoặc nội dung file Word/Excel/PowerPoint, hãy đọc kỹ và nói ngắn gọn bạn thấy gì trước khi làm tiếp; nếu không đọc được thì nói rõ, đừng đoán." +
+            (textFiles.length ? " Các tệp văn bản, file LISP và nội dung dài người dùng đã gửi (kể cả ở các lượt trước, được hệ thống tự khôi phục) được truyền riêng trong khối [KHỐI TỆP ĐÍNH KÈM CỐ ĐỊNH ...] gồm các mục [BẮT ĐẦU TỆP ĐÍNH KÈM ...] và [KẾT THÚC TỆP ĐÍNH KÈM ...]. Đây là nội dung tệp thật, không phải chỉ tên tệp hay file đính kèm nhị phân. Phải đọc nội dung trong khối đó trước khi trả lời; tuyệt đối không nói rằng không nhận được/không thấy file khi khối có nội dung. Không cần mở đầu bằng việc xác nhận đã đọc tệp (hệ thống đã hiển thị biên nhận); chỉ khi người dùng hỏi bạn có đọc được không thì trả lời đúng 1 câu kèm số dòng và tên hàm defun đầu/cuối theo tiêu đề của khối (hệ thống đã tính sẵn). Trong lịch sử chat, thân tệp chỉ còn ghi chú ngắn — nội dung đầy đủ luôn nằm ở khối cố định đó, nên không cần yêu cầu người dùng đính kèm lại, không được đoán nội dung tệp khi khối không có mặt." : "")
         };
-        const result = await providerCall(env,provider,[system,...history,{role:"user",content:userText}]);
-        const stamp = now();
-
-        if (persist) {
-          const count = await env.DB.prepare(
-            "SELECT COUNT(*) AS n FROM messages WHERE conversation_id=?"
-          ).bind(conversationId).first<{n:number}>();
-          if (!count || count.n === 0) {
-            const title = userText.replace(/\s+/g," ").slice(0,72) || "Cuộc trò chuyện mới";
-            await env.DB.prepare("UPDATE conversations SET title=?,updated_at=? WHERE id=?")
-              .bind(title,stamp,conversationId).run();
-          } else {
-            await env.DB.prepare("UPDATE conversations SET updated_at=? WHERE id=?")
-              .bind(stamp,conversationId).run();
-          }
-          await env.DB.batch([
-            env.DB.prepare("INSERT INTO messages(id,conversation_id,role,content,model,created_at) VALUES(?,?,?,?,?,?)")
-              .bind(id(),conversationId,"user",userText,provider,stamp),
-            env.DB.prepare("INSERT INTO messages(id,conversation_id,role,content,model,created_at) VALUES(?,?,?,?,?,?)")
-              .bind(id(),conversationId,"assistant",result.text,result.model,now())
-          ]);
+        const lim = await todayUsage(env);
+        const L = await getLimits(env);
+        const tokLimit = L.daily.tokens, usdLimit = L.daily.usd;
+        if (tokLimit && lim.tokens >= tokLimit)
+          return json({error:"Đã đạt hạn mức "+tokLimit.toLocaleString("en-US")+" tokens hôm nay. Tăng hạn mức ở nút ⚙ khung bên trái hoặc đợi sang ngày mai."},429);
+        if (usdLimit && lim.cost >= usdLimit)
+          return json({error:"Đã đạt hạn mức $"+usdLimit+" hôm nay. Tăng hạn mức ở nút ⚙ khung bên trái hoặc đợi sang ngày mai."},429);
+        const mTok = L.monthly.tokens, mUsd = L.monthly.usd;
+        if (mTok || mUsd) {
+          const mu = await monthUsage(env);
+          if (mTok && mu.tokens >= mTok)
+            return json({error:"Đã đạt hạn mức "+mTok.toLocaleString("en-US")+" tokens trong tháng này. Tăng hạn mức ở nút ⚙ khung bên trái hoặc đợi sang tháng sau."},429);
+          if (mUsd && mu.cost >= mUsd)
+            return json({error:"Đã đạt hạn mức $"+mUsd+" trong tháng này. Tăng hạn mức ở nút ⚙ khung bên trái hoặc đợi sang tháng sau."},429);
         }
-        return json({reply:result.text,model:result.model,usage:result.usage,persisted:persist});
+
+        const pk = getProv(env, provider)?.kind;
+        const receipts = textFiles.map(file => ({ name: file.name, ...describeText(file.text) }));
+        const attachedText = textFiles.map((file,index) => {
+          const r = receipts[index];
+          return "\n\n[BẮT ĐẦU TỆP ĐÍNH KÈM "+(index+1)+": "+file.name+" · "+r.chars.toLocaleString("vi-VN")+" ký tự · "+r.lines.toLocaleString("vi-VN")+" dòng"+
+            (r.defuns ? " · "+r.defuns.toLocaleString("vi-VN")+" hàm defun · hàm đầu: "+r.first+" · hàm cuối: "+r.last : "")+"]\n"+
+            file.text+"\n[KẾT THÚC TỆP ĐÍNH KÈM: "+file.name+"]";
+        }).join("");
+        // v3.4.4: tệp đính kèm (mới gửi + tự khôi phục) thành khối system cố định (grp:"file") thay vì nối vào
+        // câu nhắn cuối mỗi lượt — giữ tiền tố prompt bất biến để Prompt Caching trúng; câu nhắn chỉ mang text người dùng.
+        const fileSystemMsg: Msg | null = attachedText
+          ? { role: "system", grp: "file", content: "[KHỐI TỆP ĐÍNH KÈM CỐ ĐỊNH — ngữ cảnh không đổi của toàn bộ hội thoại, đây là nguồn duy nhất để đọc/sửa file]" + attachedText }
+          : null;
+        // v3.4.5: khối ảnh đã gửi — đặt ngay sau khối tệp, vị trí bất biến giữa các lượt để Prompt Caching không trượt
+        const IMG_BLOCK_LABEL = "[KHỐI ẢNH ĐÃ GỬI TRONG HỘI THOẠI — " + pastImages.length + " ảnh từ các lượt trước (bản lưu nén gọn): " +
+          pastImages.map(i => i.name || "ảnh").join("; ") +
+          ". Đây là ảnh thật đã gửi kèm hội thoại, không phải mô tả. Khi câu hỏi liên quan đến ảnh hoặc bản vẽ, đọc trực tiếp từ các ảnh này, không được đoán mò.]";
+        const imagesMsg: Msg | null = pastImages.length
+          ? { role: "user", content: pk === "anthropic"
+              ? [...pastImages.map(i => ({ type: "image", source: { type: "base64", media_type: i.mime, data: i.data } })), { type: "text", text: IMG_BLOCK_LABEL }]
+              : [{ type: "text", text: IMG_BLOCK_LABEL }, ...pastImages.map(i => ({ type: "image_url", image_url: { url: "data:" + i.mime + ";base64," + i.data } }))] }
+          : null;
+        const userMsg = images.length
+          ? { role: "user", content: pk === "anthropic"
+              ? [...images.map(i => ({ type: "image", source: { type: "base64", media_type: i.mime, data: i.data } })), { type: "text", text: userText }]
+              : [{ type: "text", text: userText }, ...images.map(i => ({ type: "image_url", image_url: { url: "data:" + i.mime + ";base64," + i.data } }))] }
+          : { role: "user", content: userText };
+        const plan: ChatPlan = {
+          provider, wantModel, conversationId, editFromMessageId, editIsFirst,
+          userText, historyContent, receipts, persist,
+          capTok: answerMode === "explain" ? 6000 : 0,
+          requestedAt: now(),
+          title: userText.replace(/\s+/g," ").slice(0,60) || "Yêu cầu",
+          imagesMem: memImages,
+          messages: [
+          system,
+          { role:"system", content:"Trong câu trả lời, hãy nêu ngắn gọn cách tiếp cận hoặc các bước chính để người dùng hiểu giải pháp. Chỉ cung cấp tóm tắt hữu ích, không trình bày suy nghĩ nội bộ chi tiết." },
+          ...(fileSystemMsg ? [fileSystemMsg] : []),
+          ...(imagesMsg ? [imagesMsg] : []),
+          ...(answerMode === "explain" ? [{ role:"system", grp:"dyn", content:EXPLAIN_RULES }] : (body.mode === "code" ? [{ role:"system", grp:"dyn", content:CODE_RULES }] : [])),
+          ...(images.length ? [{ role:"system", grp:"dyn", content:IMAGE_MEMORY_RULES }] : []),
+          ...(userText.startsWith("↩ Trả lời đoạn:") ? [{ role:"system", grp:"dyn", content:REPLY_RULES }] : []),
+          ...history,
+          userMsg
+        ]
+        };
+        if (body.background === true && env.JOBS) return await enqueueJob(env, plan, safeText(body.requestId, 80));
+        return json(await executeChat(env, plan, request.signal));
+      }
+      if (path === "/api/jobs/open" && request.method === "GET") {
+        await ensureJobs(env);
+        await sweepJobs(env);
+        const rows = await env.DB.prepare(
+          "SELECT id,conversation_id,provider,model,status,persist,title,created_at,finished_at,error FROM jobs " +
+          "WHERE delivered_at IS NULL ORDER BY created_at ASC LIMIT 50"
+        ).all();
+        return json({ jobs: rows.results || [] });
+      }
+      {
+        const jm = path.match(/^\/api\/jobs\/([a-f0-9-]{36})(?:\/(ack|cancel))?$/i);
+        if (jm) {
+          await ensureJobs(env);
+          const jid = jm[1], action = jm[2] || "";
+          const row = await env.DB.prepare(
+            "SELECT id,conversation_id,provider,model,status,persist,title,result,error,created_at,started_at,finished_at,delivered_at FROM jobs WHERE id=?"
+          ).bind(jid).first<any>();
+          if (!row) return json({ error: "Không tìm thấy tác vụ (có thể đã được dọn)." }, 404);
+          if (request.method === "GET" && !action) {
+            const stale = await expireIfStale(env, row);
+            if (stale) { row.status = stale.status; row.error = stale.error; }
+            let result: any = null;
+            if (row.status === "done" && row.result) { try { result = JSON.parse(row.result); } catch { result = null; } }
+            const { result: _omit, ...rest } = row;
+            return json({ ...rest, result });
+          }
+          if (request.method === "POST" && action === "ack") {
+            await env.DB.prepare("UPDATE jobs SET delivered_at=? WHERE id=? AND delivered_at IS NULL").bind(now(), jid).run();
+            return json({ ok: true });
+          }
+          if (request.method === "POST" && action === "cancel") {
+            await env.DB.prepare("UPDATE jobs SET status='canceled',finished_at=? WHERE id=? AND status IN ('queued','running')")
+              .bind(now(), jid).run();
+            await env.DB.prepare("DELETE FROM job_parts WHERE job_id=?").bind(jid).run();
+            return json({ ok: true });
+          }
+        }
       }
       return json({error:"API route không tồn tại."},404);
     } catch (e:any) {
       return json({error:e?.message || "Lỗi máy chủ."},500);
     }
-  }
+  },
+  async queue(batch: any, env: Env): Promise<void> {
+    for (const msg of batch.messages || []) {
+      try {
+        const jobId = String(msg?.body?.jobId || "");
+        if (jobId) await runJob(env, jobId);
+      } catch { /* loi da duoc ghi vao tac vu */ }
+      msg.ack();
+    }
+  },
 };
