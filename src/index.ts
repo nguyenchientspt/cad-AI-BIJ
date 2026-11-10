@@ -44,7 +44,7 @@ export interface Env {
   USD_VND?: string;             // ty gia quy doi hien tren giao dien (mac dinh 26000 dong/USD)
   PRICES?: string;              // JSON gia USD/1 trieu token: {"model":{"in":x,"out":y}}
 }
-const APP_VERSION = "3.5.0";
+const APP_VERSION = "3.4.8";
 const CORS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: CORS });
 const now = () => new Date().toISOString();
@@ -232,33 +232,6 @@ async function getLimits(env: Env) {
   };
 }
 
-
-// ---------- v3.5.0: Han muc rieng tung model (USD/thang) ----------
-async function getModelLimits(env: Env): Promise<Record<string, number>> {
-  await ensureSettings(env);
-  const row = await env.DB.prepare("SELECT value FROM app_settings WHERE key=?").bind("model_limits").first<{ value: string }>();
-  const out: Record<string, number> = {};
-  try {
-    const o = JSON.parse(row?.value || "{}");
-    for (const [k, v] of Object.entries(o)) { const n = Number(v); if (okModel(k) && Number.isFinite(n) && n > 0) out[k] = n; }
-  } catch { /* du lieu hong thi coi nhu chua dat */ }
-  return out;
-}
-async function monthModelUsage(env: Env) {
-  await ensureUsage(env);
-  const rows = await env.DB.prepare(
-    "SELECT model,COALESCE(SUM(input_tokens),0) AS input_tokens,COALESCE(SUM(output_tokens),0) AS output_tokens," +
-    "COALESCE(SUM(requests),0) AS requests FROM usage_log WHERE substr(day,1,7)=? GROUP BY model"
-  ).bind(vnMonth()).all<{ model: string; input_tokens: number; output_tokens: number; requests: number }>();
-  return (rows.results || []).map(r => {
-    const pr = priceOf(env, r.model);
-    return {
-      model: r.model, requests: r.requests, tokens: r.input_tokens + r.output_tokens,
-      cost: pr ? (r.input_tokens * pr.in + r.output_tokens * pr.out) / 1e6 : null
-    };
-  });
-}
-
 let usageReady = false;
 async function ensureUsage(env: Env) {
   if (usageReady) return;
@@ -299,6 +272,54 @@ function summarizeUsage(env: Env, rows: Array<{ model: string; input_tokens: num
   }
   return summary;
 }
+// v3.5.0: hạn mức & mức sử dụng riêng cho từng nhà cung cấp AI (Claude, DeepSeek, ...), gộp mọi model của nhà cung cấp đó.
+const LIMIT_PROV_IDS = ["claude", "deepseek", "openai", "qwen", "glm"];
+const provLimitKey = (prov: string, k: LimitKey) => "prov:" + prov + ":" + k;
+async function getProviderLimits(env: Env) {
+  await ensureSettings(env);
+  const rows = await env.DB.prepare("SELECT key,value FROM app_settings WHERE key LIKE 'prov:%'").all<{ key: string; value: string }>();
+  const out: Record<string, { daily: { tokens: number; usd: number }; monthly: { tokens: number; usd: number } }> = {};
+  for (const id of LIMIT_PROV_IDS) out[id] = { daily: { tokens: 0, usd: 0 }, monthly: { tokens: 0, usd: 0 } };
+  for (const r of rows.results || []) {
+    const m = /^prov:([a-z0-9_-]+):(daily|monthly)_(tokens|usd)$/.exec(r.key);
+    const n = Number(r.value);
+    if (!m || !out[m[1]] || !Number.isFinite(n) || n < 0) continue;
+    (out[m[1]] as any)[m[2]][m[3]] = n;
+  }
+  return out;
+}
+async function usageByProvider(env: Env, monthly: boolean) {
+  await ensureUsage(env);
+  const rows = await env.DB.prepare(
+    "SELECT provider,model,COALESCE(SUM(input_tokens),0) AS input_tokens,COALESCE(SUM(output_tokens),0) AS output_tokens," +
+    "COALESCE(SUM(requests),0) AS requests FROM usage_log WHERE " + (monthly ? "substr(day,1,7)=?" : "day=?") + " GROUP BY provider,model"
+  ).bind(monthly ? vnMonth() : vnDay()).all<{ provider: string; model: string; input_tokens: number; output_tokens: number; requests: number }>();
+  const groups: Record<string, any[]> = {};
+  for (const r of rows.results || []) (groups[r.provider] = groups[r.provider] || []).push(r);
+  const out: Record<string, ReturnType<typeof summarizeUsage>> = {};
+  for (const [prov, list] of Object.entries(groups)) out[prov] = summarizeUsage(env, list);
+  return out;
+}
+// Trả về câu báo lỗi nếu nhà cung cấp đã chạm hạn mức riêng, ngược lại trả về "".
+async function providerLimitError(env: Env, provider: string) {
+  const all = await getProviderLimits(env);
+  const L = all[provider];
+  if (!L || !(L.daily.tokens || L.daily.usd || L.monthly.tokens || L.monthly.usd)) return "";
+  const label = getProv(env, provider)?.label || provider;
+  const hint = " Tăng hạn mức riêng của " + label + " ở nút ⚙ Đặt hạn mức, hoặc chọn AI khác.";
+  if (L.daily.tokens || L.daily.usd) {
+    const t = (await usageByProvider(env, false))[provider] || { tokens: 0, cost: 0 };
+    if (L.daily.tokens && t.tokens >= L.daily.tokens) return "Đã đạt hạn mức riêng của " + label + ": " + L.daily.tokens.toLocaleString("en-US") + " tokens hôm nay." + hint;
+    if (L.daily.usd && t.cost >= L.daily.usd) return "Đã đạt hạn mức riêng của " + label + ": $" + L.daily.usd + " hôm nay." + hint;
+  }
+  if (L.monthly.tokens || L.monthly.usd) {
+    const m = (await usageByProvider(env, true))[provider] || { tokens: 0, cost: 0 };
+    if (L.monthly.tokens && m.tokens >= L.monthly.tokens) return "Đã đạt hạn mức riêng của " + label + ": " + L.monthly.tokens.toLocaleString("en-US") + " tokens trong tháng." + hint;
+    if (L.monthly.usd && m.cost >= L.monthly.usd) return "Đã đạt hạn mức riêng của " + label + ": $" + L.monthly.usd + " trong tháng." + hint;
+  }
+  return "";
+}
+
 async function recordUsage(env: Env, provider: string, model: string, u: Usage | null) {
   if (!u) return;
   await ensureUsage(env);
@@ -437,6 +458,8 @@ async function getDropboxAccessToken(env: Env) {
     throw new Error("Không làm mới được kết nối Dropbox: "+safeText(data.error_description || data.error,240));
   return data.access_token as string;
 }
+// Header Dropbox-API-Arg chỉ nhận ASCII: tên tiếng Việt phải viết dạng \uXXXX
+const dbxArg = (v: unknown) => JSON.stringify(v).replace(/[\u007f-\uffff]/g, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
 async function dropboxPost(token: string, endpoint: string, body: unknown) {
   const response = await fetch("https://api.dropboxapi.com/2/"+endpoint,{
     method:"POST",
@@ -450,7 +473,7 @@ async function dropboxPost(token: string, endpoint: string, body: unknown) {
 async function dropboxDownload(token: string, path: string) {
   const response = await fetch("https://content.dropboxapi.com/2/files/download",{
     method:"POST",
-    headers:{"authorization":"Bearer "+token,"Dropbox-API-Arg":JSON.stringify({path})}
+    headers:{"authorization":"Bearer "+token,"Dropbox-API-Arg":dbxArg({path})}
   });
   if (!response.ok) {
     const detail = await response.text().catch(() => "");
@@ -464,7 +487,7 @@ async function dropboxUpload(token: string, path: string, contents: BodyInit) {
     headers:{
       "authorization":"Bearer "+token,
       "content-type":"application/octet-stream",
-      "Dropbox-API-Arg":JSON.stringify({path,mode:"overwrite",autorename:false,mute:true})
+      "Dropbox-API-Arg":dbxArg({path,mode:"overwrite",autorename:false,mute:true})
     },
     body:contents
   });
@@ -1265,8 +1288,11 @@ export default {
         const body:any = await request.json().catch(() => null);
         if (!body || typeof body !== "object") return json({ error: "Dữ liệu không hợp lệ." }, 400);
         await ensureSettings(env);
+        const limProv = body.provider ? String(body.provider) : "";
+        if (limProv && !LIMIT_PROV_IDS.includes(limProv)) return json({ error: "Nhà cung cấp không hợp lệ." }, 400);
+        const keyOf = (k: LimitKey) => limProv ? provLimitKey(limProv, k) : k;
         if (body.reset === true) {
-          await env.DB.prepare("DELETE FROM app_settings WHERE key IN (?,?,?,?)").bind(...LIMIT_KEYS).run();
+          await env.DB.prepare("DELETE FROM app_settings WHERE key IN (?,?,?,?)").bind(...LIMIT_KEYS.map(keyOf)).run();
           return json({ ok: true, reset: true });
         }
         const stamp = now();
@@ -1281,31 +1307,9 @@ export default {
           stmts.push(env.DB.prepare(
             "INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?) " +
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at"
-          ).bind(k, String(clean), stamp));
+          ).bind(keyOf(k), String(clean), stamp));
         }
         await env.DB.batch(stmts);
-        return json({ ok: true });
-      }
-
-      if (path === "/api/model-limits" && request.method === "PUT") {
-        const body:any = await request.json().catch(() => null);
-        if (!body || typeof body.limits !== "object" || body.limits === null) return json({ error: "Dữ liệu không hợp lệ." }, 400);
-        const clean: Record<string, number> = {};
-        for (const [k, v] of Object.entries(body.limits)) {
-          const name = String(k).trim();
-          if (!name) continue;
-          if (!okModel(name)) return json({ error: "Tên model không hợp lệ: " + name }, 400);
-          const n = Number(v);
-          if (!Number.isFinite(n) || n < 0) return json({ error: "Hạn mức của " + name + " phải là số không âm." }, 400);
-          if (n > 1e7) return json({ error: "Hạn mức của " + name + " quá lớn." }, 400);
-          if (n > 0) clean[name] = Math.round(n * 10000) / 10000;   // 0 = bo gioi han
-        }
-        if (Object.keys(clean).length > 50) return json({ error: "Tối đa 50 model." }, 400);
-        await ensureSettings(env);
-        await env.DB.prepare(
-          "INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?) " +
-          "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at"
-        ).bind("model_limits", JSON.stringify(clean), now()).run();
         return json({ ok: true });
       }
 
@@ -1333,11 +1337,19 @@ export default {
         const L = await getLimits(env);
         const today = await todayUsage(env);
         const month = await monthUsage(env);
-        const modelsMonth = await monthModelUsage(env);
-        const modelLimits = await getModelLimits(env);
+        const pLim = await getProviderLimits(env);
+        const pToday = await usageByProvider(env, false), pMonth = await usageByProvider(env, true);
+        const empty = { tokens: 0, cost: 0, requests: 0, unpriced_models: [] };
+        const providers = LIMIT_PROV_IDS.map(id => {
+          const pv = getProv(env, id);
+          return {
+            id, label: pv?.label || id, configured: pv ? isConfigured(pv) : false,
+            today: pToday[id] || empty, month: pMonth[id] || empty,
+            limits: pLim[id].daily, month_limits: pLim[id].monthly
+          };
+        });
         return json({
-          models: modelsMonth,
-          model_limits: modelLimits,
+          providers,
           today,
           limits: L.daily,
           month,
@@ -1845,16 +1857,9 @@ export default {
             return json({error:"Đã đạt hạn mức $"+mUsd+" trong tháng này. Tăng hạn mức ở nút ⚙ khung bên trái hoặc đợi sang tháng sau."},429);
         }
 
-        {
-          const effModel = okModel(wantModel) ? wantModel : (getProv(env, provider)?.def || "");
-          const mdlLims = await getModelLimits(env);
-          const mdlLim = mdlLims[effModel];
-          if (mdlLim) {
-            const mdlUse = (await monthModelUsage(env)).find(x => x.model === effModel);
-            if (mdlUse && mdlUse.cost !== null && mdlUse.cost >= mdlLim)
-              return json({error:"Model "+effModel+" đã hết hạn mức $"+mdlLim+" trong tháng này. Hãy chọn model khác còn hạn mức, hoặc tăng hạn mức ở nút ⚙ khung bên trái."},429);
-          }
-        }
+        const provLimMsg = await providerLimitError(env, provider);
+        if (provLimMsg) return json({ error: provLimMsg }, 429);
+
         const pk = getProv(env, provider)?.kind;
         const receipts = textFiles.map(file => ({ name: file.name, ...describeText(file.text) }));
         const attachedText = textFiles.map((file,index) => {
