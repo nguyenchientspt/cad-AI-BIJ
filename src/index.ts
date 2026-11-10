@@ -20,11 +20,20 @@ export interface Env {
   OPENAI_MODEL?: string;
   OPENAI_BASE_URL?: string;
   CLAUDE_MODEL?: string;
+  CLAUDE_THINKING?: string;     // "0" = tat che do suy nghi (mac dinh bat, adaptive thinking)
+  CLAUDE_EFFORT?: string;       // muc suy nghi model manh: low | medium | high | xhigh | max (mac dinh high)
+  CLAUDE_EFFORT_FAST?: string;  // muc suy nghi model nhanh/re (Haiku): mac dinh low
+  CLAUDE_WEB_SEARCH?: string;   // "0" = tat cong cu tim kiem web cho Claude (mac dinh bat)
+  CLAUDE_WEB_SEARCH_MAX?: string; // so lan tim toi da moi luot (mac dinh 5)
+  CLAUDE_WEB_FETCH?: string;    // "0" = tat cong cu doc link (web fetch) cho Claude (mac dinh bat)
+  DEEPSEEK_THINKING?: string;   // "0" = tat che do suy nghi cua DeepSeek (mac dinh bat)
+  DEEPSEEK_EFFORT?: string;     // muc suy nghi model manh (v4-pro): low | high | max (mac dinh high)
+  DEEPSEEK_EFFORT_FAST?: string; // muc suy nghi model nhanh (flash): mac dinh low
   MAX_MESSAGE_CHARS?: string;   // so ky tu toi da cua 1 tin nhan/file gui len (mac dinh 600000)
   MAX_TEXT_FILE_CHARS?: string; // ky tu toi da trong cac tep van ban gui rieng (mac dinh 3000000)
   MAX_TOKENS?: string;          // tuy chon: tran do dai cau tra loi / luot (de trong = khong gioi han)
-  MAX_HISTORY_MSGS?: string;    // so tin nhan lich su toi da gui kem (mac dinh 10)
-  MAX_HISTORY_CHARS?: string;   // tong ky tu lich su toi da gui kem (mac dinh 24000)
+  MAX_HISTORY_MSGS?: string;    // so tin nhan lich su toi da gui kem (mac dinh 30)
+  MAX_HISTORY_CHARS?: string;   // tong ky tu lich su toi da gui kem (mac dinh 120000)
   DAILY_TOKEN_LIMIT?: string;   // han muc token/ngay (0 = khong gioi han)
   DAILY_USD_LIMIT?: string;     // han muc USD/ngay (can khai bao PRICES moi tinh duoc)
   MONTHLY_TOKEN_LIMIT?: string; // han muc token/thang (0 = khong gioi han)
@@ -587,6 +596,9 @@ async function listModels(p: Prov): Promise<string[]> {
   } catch { return []; } finally { clearTimeout(timer); }
 }
 
+// Model nhanh/rẻ: dùng mức suy nghĩ thấp (xem CLAUDE_EFFORT_FAST / DEEPSEEK_EFFORT_FAST)
+const isFastModel = (m: string) => /haiku|flash|luna|mini|nano/i.test(m || "");
+
 async function providerCall(env: Env, provider: string, modelWanted: string, messages: Msg[], signal?: AbortSignal, capTok = 0) {
   const p = getProv(env, provider);
   if (!p) throw new Error("Model không hợp lệ.");
@@ -598,6 +610,7 @@ async function providerCall(env: Env, provider: string, modelWanted: string, mes
 
   let resp: Response;
   let preParsed: any = null;
+  let claudeOut = 16384;
   if (p.kind === "anthropic") {
     // v3.4.4: system chia 3 nhóm theo thứ tự cố định — rule tĩnh → khối tệp đính kèm (cache TTL 1 giờ) → rule động.
     // Anthropic Prompt Caching chỉ trúng khi tiền tố giống hệt nhau giữa các lượt, nên tệp phải nằm ở vị trí
@@ -638,33 +651,88 @@ async function providerCall(env: Env, provider: string, modelWanted: string, mes
         lastTurn.content = parts;
       }
     }
+    // v3.5.0: bật chế độ suy nghĩ (adaptive thinking) + công cụ tìm kiếm web giống app chính hãng.
+    // Chế độ Giải thích (capTok) giữ trả lời ngắn nên không bật suy nghĩ.
+    let useThink = env.CLAUDE_THINKING !== "0" && capTok === 0;
+    let useSearch = env.CLAUDE_WEB_SEARCH !== "0";
+    let useFetch = env.CLAUDE_WEB_FETCH !== "0";
+    // Model nhanh/rẻ (⚡ Đơn giản) suy nghĩ ít để tiết kiệm; model mạnh (🧠 Phức tạp) suy nghĩ kỹ.
+    const effort = String((isFastModel(model) ? env.CLAUDE_EFFORT_FAST || "low" : env.CLAUDE_EFFORT || "high")).trim();
+    const searchMax = Math.max(1, num(env.CLAUDE_WEB_SEARCH_MAX, 5));
+    claudeOut = maxTok || (useThink ? 32000 : 16384);
+    const allContent: any[] = [];
+    const usageSum: any = {};
+    const addUsage = (u: any) => {
+      if (!u) return;
+      for (const k of ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"])
+        usageSum[k] = (usageSum[k] || 0) + (Number(u[k]) || 0);
+      const cc = u.cache_creation || {};
+      usageSum.cache_creation = usageSum.cache_creation || {};
+      for (const k of ["ephemeral_1h_input_tokens", "ephemeral_5m_input_tokens"])
+        usageSum.cache_creation[k] = (usageSum.cache_creation[k] || 0) + (Number(cc[k]) || 0);
+      const st = u.server_tool_use || {};
+      usageSum.web_search_requests = (usageSum.web_search_requests || 0) + (Number(st.web_search_requests) || 0);
+    };
     // TTL 1 giờ cần beta header riêng; nếu API từ chối tham số cache thì tự hạ về cache 5 phút
     // thay vì báo lỗi cho người dùng. mode 0 = ttl+beta, mode 1 = ttl không beta, mode 2 = 5 phút.
-    for (let mode = 0; ; mode++) {
-      const blocks = mode < 2 ? systemBlocks : systemBlocks.map(b => (b?.cache_control?.ttl ? { ...b, cache_control: { type: "ephemeral" } } : b));
-      const headers: Record<string, string> = { "x-api-key": p.key, "anthropic-version": "2023-06-01", "content-type": "application/json" };
-      if (mode === 0) headers["anthropic-beta"] = "extended-cache-ttl-2025-04-11";
-      const r = await fetch(p.base + "/messages", {
+    // Nếu model/tài khoản không hỗ trợ suy nghĩ hoặc tìm web thì tự tắt tính năng đó và gửi lại.
+    let mode = 0;
+    for (let round = 0; round < 4; round++) {
+      let r: Response, parsed: any;
+      for (let tries = 0; ; tries++) {
+        const blocks = mode < 2 ? systemBlocks : systemBlocks.map(b => (b?.cache_control?.ttl ? { ...b, cache_control: { type: "ephemeral" } } : b));
+        const headers: Record<string, string> = { "x-api-key": p.key, "anthropic-version": "2023-06-01", "content-type": "application/json" };
+        const betas: string[] = [];
+        if (mode === 0) betas.push("extended-cache-ttl-2025-04-11");
+        if (useFetch) betas.push("web-fetch-2025-09-10");
+        if (betas.length) headers["anthropic-beta"] = betas.join(",");
+        const body: any = { model, max_tokens: claudeOut, ...(blocks.length ? { system: blocks } : {}), messages: turns };
+        if (useThink) { body.thinking = { type: "adaptive" }; if (effort) body.output_config = { effort }; }
+        const tools: any[] = [];
+        if (useSearch) tools.push({ type: "web_search_20250305", name: "web_search", max_uses: searchMax });
+        // Đọc link (web fetch): Claude chỉ mở được URL người dùng dán vào hoặc URL có trong kết quả tìm web.
+        if (useFetch) tools.push({ type: "web_fetch_20250910", name: "web_fetch", max_uses: 5, max_content_tokens: 60000 });
+        if (tools.length) body.tools = tools;
+        r = await fetch(p.base + "/messages", { method: "POST", headers, body: JSON.stringify(body), ...(signal ? { signal } : {}) });
+        const rawText = await r.text();
+        try { parsed = JSON.parse(rawText); } catch { parsed = { error: { message: rawText.slice(0, 1000) } }; }
+        if (r.ok || r.status !== 400 || tries > 5) break;
+        const em = String(parsed?.error?.message || "");
+        if (useFetch && /web_fetch|web-fetch/i.test(em)) { useFetch = false; continue; }
+        if (mode < 2 && /cache|ttl|beta|ephemeral/i.test(em)) { mode++; continue; }
+        if (useThink && /thinking|effort|output_config|adaptive/i.test(em)) { useThink = false; continue; }
+        if (useSearch && /web_search/i.test(em)) { useSearch = false; continue; }
+        if ((useSearch || useFetch) && /tool/i.test(em)) { useSearch = false; useFetch = false; continue; }
+        break;
+      }
+      resp = r!;
+      preParsed = parsed;
+      if (!r!.ok) break;
+      addUsage(parsed?.usage);
+      const content = Array.isArray(parsed?.content) ? parsed.content : [];
+      allContent.push(...content);
+      // Tìm web lâu có thể bị tạm dừng (pause_turn): gửi tiếp để model làm nốt.
+      if (parsed?.stop_reason !== "pause_turn") break;
+      turns.push({ role: "assistant", content });
+    }
+    if (resp!.ok) preParsed = { ...preParsed, content: allContent, usage: usageSum };
+  } else {
+    // v3.5.0: DeepSeek bật chế độ suy nghĩ (thinking) trừ chế độ Giải thích; lỗi tham số thì gửi lại không suy nghĩ.
+    let dsThink = provider === "deepseek" && env.DEEPSEEK_THINKING !== "0" && capTok === 0;
+    for (let tries = 0; ; tries++) {
+      const body: any = { model, messages: messages.map(({ grp, ...m }) => m), stream: false, ...(maxTok ? (p.base.includes("api.openai.com") ? { max_completion_tokens: maxTok } : { max_tokens: maxTok }) : {}) };
+      if (dsThink) { body.thinking = { type: "enabled" }; body.reasoning_effort = String(isFastModel(model) ? env.DEEPSEEK_EFFORT_FAST || "low" : env.DEEPSEEK_EFFORT || "high"); }
+      resp = await fetch(p.base + "/chat/completions", {
         method: "POST",
-        headers,
-        body: JSON.stringify({ model, max_tokens: maxTok || 16384, ...(blocks.length ? { system: blocks } : {}), messages: turns }),
+        headers: { "Authorization": "Bearer " + p.key, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
         ...(signal ? { signal } : {})
       });
-      const rawText = await r.text();
-      let parsed: any;
-      try { parsed = JSON.parse(rawText); } catch { parsed = { error: { message: rawText.slice(0, 1000) } }; }
-      if (mode < 2 && !r.ok && r.status === 400 && /cache|ttl|beta|ephemeral/i.test(String(parsed?.error?.message || ""))) continue;
-      resp = r;
-      preParsed = parsed;
-      break;
+      if (resp.ok || resp.status !== 400 || !dsThink || tries > 0) break;
+      const peek = await resp.clone().text();
+      if (!/thinking|reasoning/i.test(peek)) break;
+      dsThink = false;
     }
-  } else {
-    resp = await fetch(p.base + "/chat/completions", {
-      method: "POST",
-      headers: { "Authorization": "Bearer " + p.key, "Content-Type": "application/json" },
-      body: JSON.stringify({ model, messages: messages.map(({ grp, ...m }) => m), stream: false, ...(maxTok ? (p.base.includes("api.openai.com") ? { max_completion_tokens: maxTok } : { max_tokens: maxTok }) : {}) }),
-      ...(signal ? { signal } : {})
-    });
   }
   let data: any;
   if (preParsed !== null) {
@@ -687,7 +755,7 @@ async function providerCall(env: Env, provider: string, modelWanted: string, mes
     const u = data?.usage;
     const used = data?.model || model;
     const truncated = data?.stop_reason === "max_tokens";
-    if (!text && truncated) throw new Error("Câu trả lời bị cắt do chạm giới hạn đầu ra (" + (maxTok || 16384) + " tokens) trước khi có nội dung.");
+    if (!text && truncated) throw new Error("Câu trả lời bị cắt do chạm giới hạn đầu ra (" + claudeOut + " tokens) trước khi có nội dung.");
     return { text, model: used, truncated, usage: u ? makeAnthropicUsage(env, used, u) : null };
   }
   const u = data?.usage;
@@ -1646,7 +1714,7 @@ export default {
         const history = Array.isArray(body.history) ? trimHistory(body.history.slice(-40).map((m:any)=>({
           role: m.role === "assistant" ? "assistant" : "user",
           content: safeText(stripFileBodies(typeof m.content === "string" ? m.content : ""),30000)
-        })), num(env.MAX_HISTORY_MSGS,10), num(env.MAX_HISTORY_CHARS,24000)) : [];
+        })), num(env.MAX_HISTORY_MSGS,30), num(env.MAX_HISTORY_CHARS,120000)) : [];
         const persist = body.persist !== false;
         if (!userText) return json({error:"Nội dung yêu cầu đang trống."},400);
         if (!conversationId) return json({error:"Thiếu mã hội thoại."},400);
