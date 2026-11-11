@@ -346,6 +346,9 @@
     if (pinned && pinned.cid !== currentId) { pinned = null; renderPinned(); }
   }, 600);
   function updatePinnedAfterSend(body) {
+    // v3.6: máy chủ tự gửi lại mọi tệp đã gửi trong hội thoại (qua cache) nên không cần ghim tệp ở trình duyệt nữa.
+    if (pinned) { pinned = null; renderPinned(); }
+    return;
     const files = (Array.isArray(body.textFiles) ? body.textFiles : [])
       .filter(f => typeof f?.text === "string" && !(autoTextFile && f.name === autoTextFile.name))
       .map(f => ({ name: f.name, text: f.text }));
