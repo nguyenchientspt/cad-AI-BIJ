@@ -383,7 +383,7 @@
   const dropboxState = document.createElement("div");
   dropboxState.className = "dropbox-state";
   dropboxState.textContent = "Đăng nhập Dropbox để đồng bộ lịch sử trên các thiết bị.";
-  sideFooter.prepend(dropboxState, dropboxDisconnectButton, dropboxButton);
+  (document.querySelector('#usageModal .setbody') || sideFooter).append(dropboxState, dropboxDisconnectButton, dropboxButton);
 
   function updateDropboxState(connected, message) {
     dropboxConnected = connected;
