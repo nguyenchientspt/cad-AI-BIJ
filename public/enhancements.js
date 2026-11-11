@@ -69,7 +69,7 @@
     .model-modes .seg button+button{border-left:1px solid var(--line)}
     .model-modes .seg button.on{background:#1f4f8f;color:#fff}
     .composer .selrow select,.composer .selrow button{font-size:12px;padding:4px 8px}
-    #attach,#send,.stop-button{font-size:0;width:40px;height:40px;padding:0;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;line-height:1}
+    #attach[hidden]{display:none}#send,.stop-button{font-size:0;width:40px;height:40px;padding:0;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;line-height:1}
     #attach::before,#send::before,.stop-button::before{font-size:18px;line-height:1}
     #attach::before{content:"📎"}#send::before{content:"➤"}.stop-button::before{content:"■"}
     #send:disabled{opacity:.5}.stop-button[hidden]{display:none}
