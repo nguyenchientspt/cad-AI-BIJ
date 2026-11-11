@@ -1857,7 +1857,7 @@ export default {
             latest.set(f.name, f.text);
           }
           const newNames = new Set(textFiles.map(f => f.name));
-          const budget = num(env.RESTORE_FILE_CHARS, 400000);
+          const budget = num(env.RESTORE_FILE_CHARS, maxTextFile);
           // chọn từ mới → cũ cho vừa ngân sách, rồi xếp lại theo thứ tự cũ → mới
           const pick = new Set<string>(); let used = 0; const skipped: { name: string; chars: number }[] = [];
           for (const name of [...order].reverse()) {
@@ -1866,10 +1866,13 @@ export default {
             if (used + t.length <= budget && totalTextFileChars + used + t.length <= maxTextFile) { pick.add(name); used += t.length; }
             else skipped.push({ name, chars: t.length });
           }
-          const restored = order.filter(n => pick.has(n)).map(n => ({ name: n, text: latest.get(n)! }));
+          // Tệp phụ (DXF, CSV, tài liệu…) đứng trước, tệp code đứng sau gần câu hỏi — thứ tự vẫn cố định giữa các lượt.
+          const isCodeName = (n: string) => /\.(lsp|mnl|dcl|scr|vlx|fas)$/i.test(n) || /\(bản mới nhất\)/.test(n);
+          const keep = order.filter(n => pick.has(n));
+          const restored = [...keep.filter(n => !isCodeName(n)), ...keep.filter(n => isCodeName(n))].map(n => ({ name: n, text: latest.get(n)! }));
           textFiles.unshift(...restored);
           totalTextFileChars += used;
-          if (skipped.length) skippedFilesNote = "Các tệp cũ quá lớn nên KHÔNG gửi lại lượt này: " +
+          if (skipped.length) skippedFilesNote = "CHỈ những tệp cũ sau đây vượt giới hạn nên không gửi lại (mọi tệp khác ĐÃ được gửi đầy đủ): " +
             skipped.map(f => f.name + " (" + f.chars.toLocaleString("vi-VN") + " ký tự)").join("; ") +
             ". Nếu cần nội dung tệp đó, hãy đề nghị người dùng gửi lại — tuyệt đối không đoán nội dung.";
         }
@@ -1956,7 +1959,7 @@ export default {
         // v3.4.4: tệp đính kèm (mới gửi + tự khôi phục) thành khối system cố định (grp:"file") thay vì nối vào
         // câu nhắn cuối mỗi lượt — giữ tiền tố prompt bất biến để Prompt Caching trúng; câu nhắn chỉ mang text người dùng.
         const fileSystemMsg: Msg | null = attachedText
-          ? { role: "system", grp: "file", content: "[KHỐI TỆP ĐÍNH KÈM CỐ ĐỊNH — ngữ cảnh không đổi của toàn bộ hội thoại, đây là nguồn duy nhất để đọc/sửa file]" + attachedText }
+          ? { role: "system", grp: "file", content: "[KHỐI TỆP ĐÍNH KÈM — hệ thống ĐÃ gửi ĐẦY ĐỦ toàn bộ nội dung của " + textFiles.length + " tệp sau: " + textFiles.map(f => f.name).join("; ") + ". Nội dung nằm ngay bên dưới. TUYỆT ĐỐI không được nói chưa nhận được, bị bỏ qua hay quá lớn đối với các tệp này; nếu trong lịch sử chat có câu nói tệp chưa nhận được thì câu đó đã CŨ, bỏ qua. Khi người dùng gửi tệp mới cùng tên, bản trong khối này là bản mới nhất.]" + attachedText }
           : null;
         // v3.4.5: khối ảnh đã gửi — đặt ngay sau khối tệp, vị trí bất biến giữa các lượt để Prompt Caching không trượt
         const IMG_BLOCK_LABEL = "[KHỐI ẢNH ĐÃ GỬI TRONG HỘI THOẠI — " + pastImages.length + " ảnh từ các lượt trước (bản lưu nén gọn): " +
