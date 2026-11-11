@@ -69,6 +69,10 @@
     .model-modes .seg button+button{border-left:1px solid var(--line)}
     .model-modes .seg button.on{background:#1f4f8f;color:#fff}
     .composer .selrow select,.composer .selrow button{font-size:12px;padding:4px 8px}
+    #attach,#send,.stop-button{font-size:0;width:40px;height:40px;padding:0;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;line-height:1}
+    #attach::before,#send::before,.stop-button::before{font-size:18px;line-height:1}
+    #attach::before{content:"📎"}#send::before{content:"➤"}.stop-button::before{content:"■"}
+    #send:disabled{opacity:.5}.stop-button[hidden]{display:none}
     .composer .row .selcol{flex:0 1 auto}
     .composer .row .selcol .selrow{order:0;flex:none}
     @media(max-width:600px){.composer .row .selcol{flex:1 1 100%;order:3}.model-modes select{font-size:16px;max-width:none;flex:1 1 auto}.model-modes .seg button{font-size:13px}}
@@ -124,13 +128,13 @@
     modeBtns[key] = button;
   }
   const paintModeSel = () => { for (const [key, button] of Object.entries(modeBtns)) button.classList.toggle("on", window.CAD_MODE === key); };
-  modeBar.append(modeSel, seg);
+  modeBar.append(seg);
   const selRow = document.querySelector(".composer .selrow");
   if (selRow) {
     const col = document.createElement("div");
     col.className = "selcol " + selRow.className.replace(/\bselrow\b/, "").trim();
     selRow.before(col);
-    col.append(selRow, modeBar);
+    col.append(modeBar, selRow);
   } else header.after(modeBar);
 
   // ---- Kiểu trả lời: Giải thích (ngắn, tiết kiệm token) / Viết code ----
@@ -285,6 +289,8 @@
   stopButton.className = "stop-button";
   stopButton.textContent = "Dừng ■";
   stopButton.hidden = true;
+  stopButton.title = "Dừng";
+  stopButton.setAttribute("aria-label", "Dừng");
   $("send").before(stopButton);
 
   const editBanner = document.createElement("div");
