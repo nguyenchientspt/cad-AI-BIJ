@@ -1428,11 +1428,11 @@ export default {
         return json({
           providers,
           today,
-          limits: L.daily,
+          limits: { tokens: 0, usd: 0 },
           month,
           month_label: cycleLabel(gStart, gAnchor),
           month_anchor: gAnchor,
-          month_limits: L.monthly,
+          month_limits: { tokens: 0, usd: 0 },
           limit_source: L.source,
           max_tokens: num(env.MAX_TOKENS, 0),
           prices_set: pricesSet(env),
@@ -1928,22 +1928,7 @@ export default {
           content:"Bạn là trợ lý lập trình AutoLISP, ưu tiên AutoCAD LT 2025. Trả lời bằng tiếng Việt. Không tự nhận code đã chạy thành công nếu chưa được kiểm thử trong AutoCAD. Khi sửa code, giữ nguyên chức năng hiện có trừ khi người dùng yêu cầu thay đổi. Luôn đặt toàn bộ code AutoLISP hoàn chỉnh trong đúng MỘT khối ```lisp ... ```, phần giải thích ngắn để bên ngoài khối. Kiểm tra dữ liệu đầu vào, bắt lỗi bằng vl-catch-all-apply khi cần, kiểm tra cặp ngoặc trước khi trả lời. Dùng tiếng Việt không dấu trong chuỗi hiển thị (princ, prompt, alert) và comment để tránh lỗi mã hóa khi nạp file .lsp. Phần phân tích và giải thích viết bằng Markdown gọn gàng như một chuyên gia đang tư vấn: mở đầu bằng 1-2 câu kết luận, dùng tiêu đề ngắn (##), gạch đầu dòng, **in đậm** ý chính, dùng bảng khi so sánh; không chép lại code ngoài khối code. Nếu người dùng gửi ảnh, tệp văn bản hoặc nội dung file Word/Excel/PowerPoint, hãy đọc kỹ và nói ngắn gọn bạn thấy gì trước khi làm tiếp; nếu không đọc được thì nói rõ, đừng đoán." +
             (textFiles.length ? " Các tệp văn bản, file LISP và nội dung dài người dùng đã gửi (kể cả ở các lượt trước, được hệ thống tự khôi phục) được truyền riêng trong khối [KHỐI TỆP ĐÍNH KÈM CỐ ĐỊNH ...] gồm các mục [BẮT ĐẦU TỆP ĐÍNH KÈM ...] và [KẾT THÚC TỆP ĐÍNH KÈM ...]. Đây là nội dung tệp thật, không phải chỉ tên tệp hay file đính kèm nhị phân. Phải đọc nội dung trong khối đó trước khi trả lời; tuyệt đối không nói rằng không nhận được/không thấy file khi khối có nội dung. Không cần mở đầu bằng việc xác nhận đã đọc tệp (hệ thống đã hiển thị biên nhận); chỉ khi người dùng hỏi bạn có đọc được không thì trả lời đúng 1 câu kèm số dòng và tên hàm defun đầu/cuối theo tiêu đề của khối (hệ thống đã tính sẵn). Trong lịch sử chat, thân tệp chỉ còn ghi chú ngắn — nội dung đầy đủ luôn nằm ở khối cố định đó, nên không cần yêu cầu người dùng đính kèm lại, không được đoán nội dung tệp khi khối không có mặt." : "")
         };
-        const lim = await todayUsage(env);
-        const L = await getLimits(env);
-        const tokLimit = L.daily.tokens, usdLimit = L.daily.usd;
-        if (tokLimit && lim.tokens >= tokLimit)
-          return json({error:"Đã đạt hạn mức "+tokLimit.toLocaleString("en-US")+" tokens hôm nay. Tăng hạn mức ở nút ⚙ khung bên trái hoặc đợi sang ngày mai."},429);
-        if (usdLimit && lim.cost >= usdLimit)
-          return json({error:"Đã đạt hạn mức $"+usdLimit+" hôm nay. Tăng hạn mức ở nút ⚙ khung bên trái hoặc đợi sang ngày mai."},429);
-        const mTok = L.monthly.tokens, mUsd = L.monthly.usd;
-        if (mTok || mUsd) {
-          const mu = await monthUsage(env);
-          if (mTok && mu.tokens >= mTok)
-            return json({error:"Đã đạt hạn mức "+mTok.toLocaleString("en-US")+" tokens trong tháng này. Tăng hạn mức ở nút ⚙ khung bên trái hoặc đợi sang tháng sau."},429);
-          if (mUsd && mu.cost >= mUsd)
-            return json({error:"Đã đạt hạn mức $"+mUsd+" trong tháng này. Tăng hạn mức ở nút ⚙ khung bên trái hoặc đợi sang tháng sau."},429);
-        }
-
+        // v3.7: bỏ hạn mức chung — chỉ kiểm tra hạn mức riêng từng nhà cung cấp (ngày + kỳ tháng).
         const provLimMsg = await providerLimitError(env, provider);
         if (provLimMsg) return json({ error: provLimMsg }, 429);
 
