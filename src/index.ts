@@ -32,7 +32,8 @@ export interface Env {
   MAX_MESSAGE_CHARS?: string;   // so ky tu toi da cua 1 tin nhan/file gui len (mac dinh 600000)
   MAX_TEXT_FILE_CHARS?: string; // ky tu toi da trong cac tep van ban gui rieng (mac dinh 3000000)
   MAX_TOKENS?: string;          // tuy chon: tran do dai cau tra loi / luot (de trong = khong gioi han)
-  RESTORE_FILE_CHARS?: string;  // tong ky tu tep cu tu dong gui lai moi luot (mac dinh 60000)
+  RESTORE_FILE_CHARS?: string;  // tong ky tu tep cu tu dong gui lai moi luot (mac dinh 400000, doc lai qua cache)
+  CACHE_READ_RATIO?: string;    // he so gia token doc tu cache so voi gia input (mac dinh 0.1)
   RESTORE_FILE_MAX_ONE?: string; // tep cu lon hon muc nay thi khong tu gui lai, tru khi nhac ten (mac dinh 40000)
   REPLY_HISTORY_MSGS?: string;  // so tin lich su gui kem khi tra loi 1 doan cu (mac dinh 4)
   MAX_HISTORY_MSGS?: string;    // so tin nhan lich su toi da gui kem (mac dinh 30)
@@ -70,6 +71,7 @@ type Usage = {
   cost_usd: number | null;
   cache_creation_input_tokens?: number;
   cache_read_input_tokens?: number;
+  reasoning_tokens?: number;
 };
 const num = (v: string | undefined, d: number) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : d; };
 const VN_MS = 7 * 3600 * 1000;
@@ -137,13 +139,17 @@ const CODE_RULES =
   "Sau phần chữ, đưa code trong đúng MỘT khối ```lisp. Nếu là chương trình mới thì đưa chương trình hoàn chỉnh; nếu là sửa file có sẵn thì chỉ đưa các hàm thay đổi hoặc thêm mới, trừ khi người dùng yêu cầu rõ cả file. " +
   "QUAN TRỌNG khi sửa file có sẵn: mỗi hàm thay đổi phải là NGUYÊN VẸN một biểu thức (defun TÊN ...) từ đầu tới dấu ngoặc đóng cuối, GIỮ ĐÚNG TÊN HÀM cũ, " +
   "không dùng \"...\" hay chú thích kiểu \"giữ nguyên phần còn lại\" bên trong hàm, không đưa đoạn lẻ nằm ngoài defun — web sẽ tự thay đúng hàm cùng tên vào file gốc và ghép thành file hoàn chỉnh. " +
+  "SỬA NHỎ TRONG HÀM DÀI (tiết kiệm token, ưu tiên hơn việc chép lại cả hàm): khi người dùng có gửi \"Code đang mở trong Editor\" và chỗ cần sửa nằm trong một hàm dài hơn khoảng 30 dòng, KHÔNG chép lại cả hàm; " +
+  "hãy đưa MỘT khối ```patch gồm một hay nhiều cặp theo đúng định dạng sau (mỗi cặp một chỗ sửa):\n<<<<<<< SEARCH\n(chép Y NGUYÊN vài dòng gốc hiện có trong Editor, đủ để duy nhất, giữ nguyên thụt đầu dòng)\n=======\n(các dòng mới thay thế)\n>>>>>>> REPLACE\n" +
+  "Dòng SEARCH phải khớp từng ký tự với code gốc, mỗi cặp chỉ chứa chỗ cần đổi cộng 1–2 dòng ngữ cảnh, các cặp không chồng lên nhau. Muốn thêm code thì SEARCH là dòng neo cạnh đó, REPLACE gồm dòng neo + code mới. " +
+  "Hàm ngắn, hàm mới hoặc khi người dùng đòi cả file thì vẫn dùng (defun ...) nguyên vẹn như trên. Web sẽ tự áp các chỗ sửa vào Editor. " +
   "Hàm mới thì đặt tên mới. Ghi trong 1 gạch đầu dòng là thay/thêm hàm nào. " +
   "Không chép lại code ngoài khối code.";
 
 const REPLY_RULES =
   "Tin nhắn của người dùng bắt đầu bằng \"↩ Trả lời đoạn: “...”\": đó là đoạn họ chọn từ cuộc trò chuyện trước đó. " +
   "CHỈ trả lời đúng câu hỏi về đoạn trích đó, ngắn gọn, đi thẳng vào ý. Không tóm tắt lại cả cuộc trò chuyện, không phân tích lại toàn bộ file, " +
-  "không lan sang phần khác nếu người dùng không hỏi. Nếu cần sửa code thì chỉ đưa NGUYÊN VẸN các hàm (defun ...) cần thay, giữ đúng tên hàm cũ (web tự ghép vào file gốc), không chép lại cả file, không đưa đoạn lẻ. " +
+  "không lan sang phần khác nếu người dùng không hỏi. Nếu cần sửa code: chỗ sửa trong hàm dài (>30 dòng) thì dùng khối ```patch với các cặp <<<<<<< SEARCH / ======= / >>>>>>> REPLACE (SEARCH chép y nguyên vài dòng gốc trong Editor); hàm ngắn thì đưa NGUYÊN VẸN (defun ...) giữ đúng tên hàm cũ. Không chép lại cả file, không đưa đoạn lẻ. " +
   "Không chép lại đoạn trích.";
 
 const IMAGE_MEMORY_RULES =
@@ -869,7 +875,19 @@ async function providerCall(env: Env, provider: string, modelWanted: string, mes
   const text = data?.choices?.[0]?.message?.content ?? "";
   const truncated = data?.choices?.[0]?.finish_reason === "length";
   if (!text && truncated) throw new Error("Câu trả lời bị cắt do chạm giới hạn đầu ra của nhà cung cấp trước khi có nội dung (model suy luận có thể dùng hết token).");
-  return { text, model: used, truncated, usage: u ? makeUsage(env, used, u.prompt_tokens || 0, u.completion_tokens || 0) : null };
+  const mu = u ? makeUsage(env, used, u.prompt_tokens || 0, u.completion_tokens || 0) : null;
+  if (mu) {
+    // Cache tiền tố tự động: DeepSeek báo prompt_cache_hit_tokens, OpenAI báo prompt_tokens_details.cached_tokens.
+    const hit = Math.max(0, Number(u?.prompt_cache_hit_tokens ?? u?.prompt_tokens_details?.cached_tokens) || 0);
+    if (hit > 0) {
+      mu.cache_read_input_tokens = hit;
+      const pr = priceOf(env, used);
+      const ratio = Number(env.CACHE_READ_RATIO) > 0 ? Number(env.CACHE_READ_RATIO) : 0.1;
+      if (pr && mu.cost_usd != null) mu.cost_usd = Math.max(0, mu.cost_usd - hit * pr.in * (1 - ratio) / 1e6);
+    }
+  }
+  if (mu) { const rt = Number(u?.completion_tokens_details?.reasoning_tokens); if (rt > 0) mu.reasoning_tokens = rt; }
+  return { text, model: used, truncated, usage: mu };
 }
 
 // ---------- Tac vu nen (hang doi Cloudflare Queues): tiep tuc ca khi dong trinh duyet/mat mang ----------
@@ -1826,55 +1844,51 @@ export default {
         const replyQuestion = isReply ? userText.replace(/^↩ Trả lời đoạn: “[\s\S]*?”\n\n/, "") : "";
         // v3.4.4: Tự động khôi phục mọi tệp văn bản/LISP và nội dung dài đã gửi trong lịch sử (SQLite D1)
         // để AI nhớ được ở mọi lượt sau, kể cả khi mở hội thoại trên máy khác. Trùng tên thì giữ bản mới gửi.
-        // Code trong Editor (bản mới nhất) là nguồn code duy nhất: khi bật, không tự gửi lại các tệp cũ trong lịch sử.
-        const editorCode = typeof body.editorCode === "string" ? body.editorCode : "";
-        const editorOn = editorCode.trim().length > 0 && !/^;; Vùng code AutoLISP/.test(editorCode.trim());
-        if (editorOn && !isReply) {
-          const ec = editorCode.length > maxTextFile ? editorCode.slice(0, maxTextFile) : editorCode;
-          if (totalTextFileChars + ec.length <= maxTextFile) {
-            textFiles.push({ name: "Code đang mở trong Editor (bản mới nhất).lsp", text: ec });
-            totalTextFileChars += ec.length;
-          }
-        }
+        // v3.6: Khôi phục TẤT CẢ tệp đã gửi trong hội thoại để AI hiểu đủ ngữ cảnh (như chat liên tục),
+        // xếp theo thứ tự lần đầu xuất hiện (cũ → mới) để tiền tố prompt BẤT BIẾN giữa các lượt → Prompt Caching
+        // (Claude: cache_control; DeepSeek/OpenAI: cache tiền tố tự động) trúng, đọc lại chỉ tốn ~10% giá.
         {
           const prevUserMsgs = await env.DB.prepare(
-            "SELECT content FROM messages WHERE conversation_id=? AND role='user' ORDER BY rowid DESC LIMIT 40"
+            "SELECT content FROM messages WHERE conversation_id=? AND role='user' ORDER BY rowid ASC LIMIT 200"
           ).bind(conversationId).all<{ content: string }>();
-          // v3.5.0: khôi phục CÓ CHỌN LỌC để không gửi lại mọi tệp cũ ở mỗi lượt (rất tốn token):
-          //  - tệp được nhắc tên trong câu hỏi hiện tại: luôn gửi lại;
-          //  - còn lại chỉ gửi lại tệp LISP/DCL nhỏ, mới nhất trước, trong ngân sách RESTORE_FILE_CHARS;
-          //  - tệp lớn/DXF... không gửi lại, chỉ báo tên để AI biết và nhắc người dùng.
-          const seenNames = new Set(textFiles.map(f => f.name));
-          const budget = num(env.RESTORE_FILE_CHARS, 60000);
-          const maxOne = num(env.RESTORE_FILE_MAX_ONE, 40000);
-          const asked = (isReply ? replyQuestion : userText).toLowerCase();
-          const skipped: { name: string; chars: number }[] = [];
-          let restoredChars = 0;
-          for (const msg of prevUserMsgs.results || []) {
-            const extracted = extractFilesFromContent(msg.content);
-            for (const file of extracted) {
-              if (seenNames.has(file.name)) continue;
-              seenNames.add(file.name);
-              const base = file.name.toLowerCase().replace(/\.[^.]+$/, "");
-              const mentioned = asked.includes(file.name.toLowerCase()) || (base.length >= 4 && asked.includes(base));
-              const isCode = /\.(lsp|mnl|dcl|scr)$/i.test(file.name);
-              const fitsTotal = totalTextFileChars + file.text.length <= maxTextFile;
-              // Chế độ trả lời đoạn trích: chỉ gửi lại tệp được nhắc tên trong câu hỏi.
-              const ok = fitsTotal && (mentioned || (!editorOn && !isReply && isCode && file.text.length <= maxOne && restoredChars + file.text.length <= budget));
-              if (ok) {
-                textFiles.push(file);
-                totalTextFileChars += file.text.length;
-                if (!mentioned) restoredChars += file.text.length;
-              } else skipped.push({ name: file.name, chars: file.text.length });
-            }
+          const latest = new Map<string, string>(); const order: string[] = [];
+          for (const msg of prevUserMsgs.results || []) for (const f of extractFilesFromContent(msg.content)) {
+            if (!latest.has(f.name)) order.push(f.name);
+            latest.set(f.name, f.text);
           }
-          if (skipped.length) skippedFilesNote = "Các tệp đã gửi ở lượt trước nhưng KHÔNG gửi lại lượt này để tiết kiệm token: " +
+          const newNames = new Set(textFiles.map(f => f.name));
+          const budget = num(env.RESTORE_FILE_CHARS, 400000);
+          // chọn từ mới → cũ cho vừa ngân sách, rồi xếp lại theo thứ tự cũ → mới
+          const pick = new Set<string>(); let used = 0; const skipped: { name: string; chars: number }[] = [];
+          for (const name of [...order].reverse()) {
+            if (newNames.has(name)) continue;
+            const t = latest.get(name)!;
+            if (used + t.length <= budget && totalTextFileChars + used + t.length <= maxTextFile) { pick.add(name); used += t.length; }
+            else skipped.push({ name, chars: t.length });
+          }
+          const restored = order.filter(n => pick.has(n)).map(n => ({ name: n, text: latest.get(n)! }));
+          textFiles.unshift(...restored);
+          totalTextFileChars += used;
+          if (skipped.length) skippedFilesNote = "Các tệp cũ quá lớn nên KHÔNG gửi lại lượt này: " +
             skipped.map(f => f.name + " (" + f.chars.toLocaleString("vi-VN") + " ký tự)").join("; ") +
-            ". Nếu cần nội dung của tệp nào để trả lời chính xác, hãy nói rõ và đề nghị người dùng nhắc đúng tên tệp đó trong câu hỏi (hệ thống sẽ tự gửi lại) — tuyệt đối không đoán nội dung.";
+            ". Nếu cần nội dung tệp đó, hãy đề nghị người dùng gửi lại — tuyệt đối không đoán nội dung.";
+        }
+        // Code đang mở trong Editor (bản mới nhất): gửi riêng, đặt SAU lịch sử để không phá cache phần trước.
+        const editorCode = typeof body.editorCode === "string" ? body.editorCode : "";
+        let editorMsg: Msg | null = null; let editorReceipt: any = null;
+        if (editorCode.trim() && !/^;; Vùng code AutoLISP/.test(editorCode.trim()) && editorCode.length <= maxTextFile) {
+          const norm = (x: string) => x.replace(/\r\n/g, "\n").trim();
+          const same = textFiles.some(f => norm(f.text) === norm(editorCode));
+          if (!same) {
+            const d = describeText(editorCode);
+            editorReceipt = { name: "Code đang mở trong Editor", ...d };
+            editorMsg = { role: "user", content: "[CODE ĐANG MỞ TRONG EDITOR — bản MỚI NHẤT, ưu tiên hơn mọi bản cũ trong khối tệp; khi sửa, chép SEARCH từ bản này · " +
+              d.chars.toLocaleString("vi-VN") + " ký tự · " + d.lines.toLocaleString("vi-VN") + " dòng]\n" + editorCode + "\n[KẾT THÚC CODE EDITOR]" };
+          }
         }
         // v3.4.5: nap lai cac anh da gui truoc do trong hoi thoai (ban nen gon trong D1) — AI luon con nhin thay anh
         let pastImages: { name: string; mime: string; data: string }[] = [];
-        if (provider !== "deepseek" && (!isReply || /ảnh|hình|bản vẽ|image/i.test(replyQuestion))) {
+        if (provider !== "deepseek") {
           await ensureChatImages(env);
           const imgRows = await env.DB.prepare(
             "SELECT name,mime,data FROM chat_images WHERE conversation_id=? ORDER BY rowid DESC LIMIT 12"
@@ -1884,7 +1898,7 @@ export default {
         const history = Array.isArray(body.history) ? trimHistory(body.history.slice(-40).map((m:any)=>({
           role: m.role === "assistant" ? "assistant" : "user",
           content: safeText(stripFileBodies(typeof m.content === "string" ? m.content : ""),30000)
-        })), isReply ? num(env.REPLY_HISTORY_MSGS,4) : num(env.MAX_HISTORY_MSGS,30), isReply ? 20000 : num(env.MAX_HISTORY_CHARS,120000)) : [];
+        })), num(env.MAX_HISTORY_MSGS,30), num(env.MAX_HISTORY_CHARS,120000)) : [];
         const persist = body.persist !== false;
         if (!userText) return json({error:"Nội dung yêu cầu đang trống."},400);
         if (!conversationId) return json({error:"Thiếu mã hội thoại."},400);
@@ -1932,6 +1946,7 @@ export default {
 
         const pk = getProv(env, provider)?.kind;
         const receipts = textFiles.map(file => ({ name: file.name, ...describeText(file.text) }));
+        const shownReceipts = editorReceipt ? [...receipts, editorReceipt] : receipts;
         const attachedText = textFiles.map((file,index) => {
           const r = receipts[index];
           return "\n\n[BẮT ĐẦU TỆP ĐÍNH KÈM "+(index+1)+": "+file.name+" · "+r.chars.toLocaleString("vi-VN")+" ký tự · "+r.lines.toLocaleString("vi-VN")+" dòng"+
@@ -1959,7 +1974,7 @@ export default {
           : { role: "user", content: userText };
         const plan: ChatPlan = {
           provider, wantModel, conversationId, editFromMessageId, editIsFirst,
-          userText, historyContent, receipts, persist,
+          userText, historyContent, receipts: shownReceipts, persist,
           capTok: answerMode === "explain" ? 6000 : 0,
           requestedAt: now(),
           title: userText.replace(/\s+/g," ").slice(0,60) || "Yêu cầu",
@@ -1969,11 +1984,12 @@ export default {
           { role:"system", content:"Trong câu trả lời, hãy nêu ngắn gọn cách tiếp cận hoặc các bước chính để người dùng hiểu giải pháp. Chỉ cung cấp tóm tắt hữu ích, không trình bày suy nghĩ nội bộ chi tiết." },
           ...(fileSystemMsg ? [fileSystemMsg] : []),
           ...(imagesMsg ? [imagesMsg] : []),
+          ...history,
           ...(answerMode === "explain" ? [{ role:"system", grp:"dyn", content:EXPLAIN_RULES }] : (body.mode === "code" ? [{ role:"system", grp:"dyn", content:CODE_RULES }] : [])),
           ...(images.length ? [{ role:"system", grp:"dyn", content:IMAGE_MEMORY_RULES }] : []),
           ...(skippedFilesNote ? [{ role:"system", grp:"dyn", content:skippedFilesNote }] : []),
           ...(userText.startsWith("↩ Trả lời đoạn:") ? [{ role:"system", grp:"dyn", content:REPLY_RULES }] : []),
-          ...history,
+          ...(editorMsg ? [editorMsg] : []),
           userMsg
         ]
         };
