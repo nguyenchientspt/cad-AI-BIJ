@@ -250,12 +250,48 @@ async function todayUsage(env: Env) {
   ).bind(vnDay()).all<{ model: string; input_tokens: number; output_tokens: number; requests: number }>();
   return summarizeUsage(env, rows.results || []);
 }
-async function monthUsage(env: Env) {
+// v3.5.0: kỳ tháng tính từ ngày người dùng đặt hạn mức (ngày neo), lặp lại đúng ngày đó mỗi tháng.
+// Không có ngày neo thì tính theo tháng dương lịch (từ ngày 1).
+function cycleStart(anchor?: string | null): string {
+  const today = vnDay();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(anchor || "");
+  if (!m) return today.slice(0, 8) + "01";
+  if (anchor! > today) return anchor!; // kỳ chưa bắt đầu: chưa tính lượt nào
+  const d = Number(m[3]);
+  let y = Number(today.slice(0, 4)), mo = Number(today.slice(5, 7));
+  const make = (yy: number, mm: number) => {
+    const last = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
+    return yy + "-" + String(mm).padStart(2, "0") + "-" + String(Math.min(d, last)).padStart(2, "0");
+  };
+  let start = make(y, mo);
+  if (start > today) { mo--; if (mo < 1) { mo = 12; y--; } start = make(y, mo); }
+  return start < anchor! ? anchor! : start;
+}
+function cycleEnd(start: string, anchor?: string | null): string {
+  const d = /^\d{4}-\d{2}-(\d{2})$/.exec(anchor || "") ? Number(anchor!.slice(8, 10)) : 1;
+  let y = Number(start.slice(0, 4)), mo = Number(start.slice(5, 7)) + 1;
+  if (mo > 12) { mo = 1; y++; }
+  const last = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+  const next = Date.UTC(y, mo - 1, Math.min(d, last));
+  return new Date(next - 86400000).toISOString().slice(0, 10);
+}
+const anchorKey = (prov?: string) => prov ? "prov:" + prov + ":month_anchor" : "month_anchor";
+async function getAnchor(env: Env, prov?: string): Promise<string | null> {
+  await ensureSettings(env);
+  const r = await env.DB.prepare("SELECT value FROM app_settings WHERE key=?").bind(anchorKey(prov)).first<{ value: string }>();
+  return r?.value || null;
+}
+const cycleLabel = (start: string, anchor?: string | null) => {
+  const f = (x: string) => x.slice(8, 10) + "/" + x.slice(5, 7);
+  return f(start) + " → " + f(cycleEnd(start, anchor));
+};
+async function monthUsage(env: Env, start?: string) {
   await ensureUsage(env);
+  const from = start || cycleStart(await getAnchor(env));
   const rows = await env.DB.prepare(
     "SELECT model,COALESCE(SUM(input_tokens),0) AS input_tokens,COALESCE(SUM(output_tokens),0) AS output_tokens," +
-    "COALESCE(SUM(requests),0) AS requests FROM usage_log WHERE substr(day,1,7)=? GROUP BY model"
-  ).bind(vnMonth()).all<{ model: string; input_tokens: number; output_tokens: number; requests: number }>();
+    "COALESCE(SUM(requests),0) AS requests FROM usage_log WHERE day>=? GROUP BY model"
+  ).bind(from).all<{ model: string; input_tokens: number; output_tokens: number; requests: number }>();
   return summarizeUsage(env, rows.results || []);
 }
 function summarizeUsage(env: Env, rows: Array<{ model: string; input_tokens: number; output_tokens: number; requests: number }>) {
@@ -288,16 +324,25 @@ async function getProviderLimits(env: Env) {
   }
   return out;
 }
-async function usageByProvider(env: Env, monthly: boolean) {
+async function usageByProvider(env: Env, monthly: boolean, starts?: Record<string, string>) {
   await ensureUsage(env);
   const rows = await env.DB.prepare(
-    "SELECT provider,model,COALESCE(SUM(input_tokens),0) AS input_tokens,COALESCE(SUM(output_tokens),0) AS output_tokens," +
-    "COALESCE(SUM(requests),0) AS requests FROM usage_log WHERE " + (monthly ? "substr(day,1,7)=?" : "day=?") + " GROUP BY provider,model"
-  ).bind(monthly ? vnMonth() : vnDay()).all<{ provider: string; model: string; input_tokens: number; output_tokens: number; requests: number }>();
+    "SELECT provider,model,day,COALESCE(SUM(input_tokens),0) AS input_tokens,COALESCE(SUM(output_tokens),0) AS output_tokens," +
+    "COALESCE(SUM(requests),0) AS requests FROM usage_log WHERE day>=? GROUP BY provider,model,day"
+  ).bind(monthly ? vnDay(62) : vnDay()).all<{ provider: string; model: string; day: string; input_tokens: number; output_tokens: number; requests: number }>();
+  if (monthly && !starts) starts = await providerStarts(env);
   const groups: Record<string, any[]> = {};
-  for (const r of rows.results || []) (groups[r.provider] = groups[r.provider] || []).push(r);
+  for (const r of rows.results || []) {
+    if (monthly ? r.day < (starts![r.provider] || cycleStart(null)) : r.day !== vnDay()) continue;
+    (groups[r.provider] = groups[r.provider] || []).push(r);
+  }
   const out: Record<string, ReturnType<typeof summarizeUsage>> = {};
   for (const [prov, list] of Object.entries(groups)) out[prov] = summarizeUsage(env, list);
+  return out;
+}
+async function providerStarts(env: Env) {
+  const out: Record<string, string> = {};
+  for (const id of LIMIT_PROV_IDS) out[id] = cycleStart(await getAnchor(env, id));
   return out;
 }
 // Trả về câu báo lỗi nếu nhà cung cấp đã chạm hạn mức riêng, ngược lại trả về "".
@@ -314,8 +359,8 @@ async function providerLimitError(env: Env, provider: string) {
   }
   if (L.monthly.tokens || L.monthly.usd) {
     const m = (await usageByProvider(env, true))[provider] || { tokens: 0, cost: 0 };
-    if (L.monthly.tokens && m.tokens >= L.monthly.tokens) return "Đã đạt hạn mức riêng của " + label + ": " + L.monthly.tokens.toLocaleString("en-US") + " tokens trong tháng." + hint;
-    if (L.monthly.usd && m.cost >= L.monthly.usd) return "Đã đạt hạn mức riêng của " + label + ": $" + L.monthly.usd + " trong tháng." + hint;
+    if (L.monthly.tokens && m.tokens >= L.monthly.tokens) return "Đã đạt hạn mức riêng của " + label + ": " + L.monthly.tokens.toLocaleString("en-US") + " tokens trong kỳ tháng." + hint;
+    if (L.monthly.usd && m.cost >= L.monthly.usd) return "Đã đạt hạn mức riêng của " + label + ": $" + L.monthly.usd + " trong kỳ tháng." + hint;
   }
   return "";
 }
@@ -1291,8 +1336,17 @@ export default {
         const limProv = body.provider ? String(body.provider) : "";
         if (limProv && !LIMIT_PROV_IDS.includes(limProv)) return json({ error: "Nhà cung cấp không hợp lệ." }, 400);
         const keyOf = (k: LimitKey) => limProv ? provLimitKey(limProv, k) : k;
+        if (body.cycle_clear === true) await env.DB.prepare("DELETE FROM app_settings WHERE key=?").bind(anchorKey(limProv || undefined)).run();
+        let cyc = body.cycle_from_today === true ? vnDay() : String(body.cycle_start || "");
+        if (cyc) {
+          const ok = /^\d{4}-\d{2}-\d{2}$/.test(cyc) && !isNaN(Date.parse(cyc + "T00:00:00Z")) && cyc >= vnDay(366) && cyc <= vnDay(-62);
+          if (!ok) return json({ error: "Ngày bắt đầu kỳ không hợp lệ (trong khoảng 1 năm trước đến 2 tháng tới)." }, 400);
+          await env.DB.prepare(
+            "INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at"
+          ).bind(anchorKey(limProv || undefined), cyc, now()).run();
+        }
         if (body.reset === true) {
-          await env.DB.prepare("DELETE FROM app_settings WHERE key IN (?,?,?,?)").bind(...LIMIT_KEYS.map(keyOf)).run();
+          await env.DB.prepare("DELETE FROM app_settings WHERE key IN (?,?,?,?,?)").bind(...LIMIT_KEYS.map(keyOf), anchorKey(limProv || undefined)).run();
           return json({ ok: true, reset: true });
         }
         const stamp = now();
@@ -1336,16 +1390,21 @@ export default {
         });
         const L = await getLimits(env);
         const today = await todayUsage(env);
-        const month = await monthUsage(env);
+        const gAnchor = await getAnchor(env);
+        const gStart = cycleStart(gAnchor);
+        const month = await monthUsage(env, gStart);
         const pLim = await getProviderLimits(env);
-        const pToday = await usageByProvider(env, false), pMonth = await usageByProvider(env, true);
+        const pAnch: Record<string, string | null> = {}, pStart: Record<string, string> = {};
+        for (const id of LIMIT_PROV_IDS) { pAnch[id] = await getAnchor(env, id); pStart[id] = cycleStart(pAnch[id]); }
+        const pToday = await usageByProvider(env, false), pMonth = await usageByProvider(env, true, pStart);
         const empty = { tokens: 0, cost: 0, requests: 0, unpriced_models: [] };
         const providers = LIMIT_PROV_IDS.map(id => {
           const pv = getProv(env, id);
           return {
             id, label: pv?.label || id, configured: pv ? isConfigured(pv) : false,
             today: pToday[id] || empty, month: pMonth[id] || empty,
-            limits: pLim[id].daily, month_limits: pLim[id].monthly
+            limits: pLim[id].daily, month_limits: pLim[id].monthly,
+            month_label: cycleLabel(pStart[id], pAnch[id]), month_anchor: pAnch[id]
           };
         });
         return json({
@@ -1353,7 +1412,8 @@ export default {
           today,
           limits: L.daily,
           month,
-          month_label: vnMonth(),
+          month_label: cycleLabel(gStart, gAnchor),
+          month_anchor: gAnchor,
           month_limits: L.monthly,
           limit_source: L.source,
           max_tokens: num(env.MAX_TOKENS, 0),
