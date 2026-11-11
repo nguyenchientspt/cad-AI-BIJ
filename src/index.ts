@@ -1826,6 +1826,16 @@ export default {
         const replyQuestion = isReply ? userText.replace(/^↩ Trả lời đoạn: “[\s\S]*?”\n\n/, "") : "";
         // v3.4.4: Tự động khôi phục mọi tệp văn bản/LISP và nội dung dài đã gửi trong lịch sử (SQLite D1)
         // để AI nhớ được ở mọi lượt sau, kể cả khi mở hội thoại trên máy khác. Trùng tên thì giữ bản mới gửi.
+        // Code trong Editor (bản mới nhất) là nguồn code duy nhất: khi bật, không tự gửi lại các tệp cũ trong lịch sử.
+        const editorCode = typeof body.editorCode === "string" ? body.editorCode : "";
+        const editorOn = editorCode.trim().length > 0 && !/^;; Vùng code AutoLISP/.test(editorCode.trim());
+        if (editorOn && !isReply) {
+          const ec = editorCode.length > maxTextFile ? editorCode.slice(0, maxTextFile) : editorCode;
+          if (totalTextFileChars + ec.length <= maxTextFile) {
+            textFiles.push({ name: "Code đang mở trong Editor (bản mới nhất).lsp", text: ec });
+            totalTextFileChars += ec.length;
+          }
+        }
         {
           const prevUserMsgs = await env.DB.prepare(
             "SELECT content FROM messages WHERE conversation_id=? AND role='user' ORDER BY rowid DESC LIMIT 40"
@@ -1850,7 +1860,7 @@ export default {
               const isCode = /\.(lsp|mnl|dcl|scr)$/i.test(file.name);
               const fitsTotal = totalTextFileChars + file.text.length <= maxTextFile;
               // Chế độ trả lời đoạn trích: chỉ gửi lại tệp được nhắc tên trong câu hỏi.
-              const ok = fitsTotal && (mentioned || (!isReply && isCode && file.text.length <= maxOne && restoredChars + file.text.length <= budget));
+              const ok = fitsTotal && (mentioned || (!editorOn && !isReply && isCode && file.text.length <= maxOne && restoredChars + file.text.length <= budget));
               if (ok) {
                 textFiles.push(file);
                 totalTextFileChars += file.text.length;
