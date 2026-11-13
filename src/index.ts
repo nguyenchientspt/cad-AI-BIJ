@@ -45,7 +45,7 @@ export interface Env {
   USD_VND?: string;             // ty gia quy doi hien tren giao dien (mac dinh 26000 dong/USD)
   PRICES?: string;              // JSON gia USD/1 trieu token: {"model":{"in":x,"out":y}}
 }
-const APP_VERSION = "3.4.8";
+const APP_VERSION = "3.5.0";
 const CORS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: CORS });
 const now = () => new Date().toISOString();
@@ -62,6 +62,12 @@ type Msg = { role: string; content: any; grp?: string };
 type Prov = { kind: "openai" | "anthropic"; label: string; base: string; key: string; def: string; fallback: string[] };
 const PROVIDER_IDS = ["deepseek", "qwen", "glm", "claude", "openai"];
 const okModel = (m: string) => /^[A-Za-z0-9._:\/-]{1,100}$/.test(m);
+
+// ---------- Ghi chu nhanh ----------
+const NOTE_COLORS = ["yellow", "blue", "green", "red", "purple"];
+const NOTE_TITLE_MAX = 200;
+const NOTE_MAX_CHARS = 200_000;
+const NOTE_MAX_COUNT = 500;
 
 // ---------- Kiem soat chi phi ----------
 type Usage = {
@@ -399,6 +405,18 @@ async function ensureFolders(env: Env) {
 }
 async function folderExists(env: Env, fid: string) {
   return !!(await env.DB.prepare("SELECT id FROM folders WHERE id=?").bind(fid).first());
+}
+
+let notesReady = false;
+async function ensureNotes(env: Env) {
+  if (notesReady) return;
+  await env.DB.prepare(
+    "CREATE TABLE IF NOT EXISTS notes(" +
+    "id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT 'Ghi chu moi', content TEXT NOT NULL DEFAULT '', " +
+    "color TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+  ).run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes(updated_at)").run();
+  notesReady = true;
 }
 
 let attachmentsReady = false;
@@ -1655,6 +1673,70 @@ export default {
         await env.DB.prepare("DELETE FROM chat_images WHERE conversation_id=?").bind(historyId).run();
         await env.DB.prepare("DELETE FROM messages WHERE conversation_id=?").bind(historyId).run();
         await env.DB.prepare("DELETE FROM conversations WHERE id=?").bind(historyId).run();
+        return json({ok:true});
+      }
+
+      // ---------- Ghi chu nhanh (luu tren Cloudflare D1) ----------
+      if (path === "/api/notes" && request.method === "GET") {
+        await ensureNotes(env);
+        const rows = await env.DB.prepare(
+          "SELECT id,title,color,created_at,updated_at,LENGTH(content) AS chars," +
+          "SUBSTR(REPLACE(REPLACE(content,char(10),' '),char(13),' '),1,90) AS snippet " +
+          "FROM notes ORDER BY updated_at DESC LIMIT 300"
+        ).all();
+        return json({ notes: rows.results || [] });
+      }
+      if (path === "/api/notes" && request.method === "POST") {
+        const body:any = await request.json().catch(() => ({}));
+        await ensureNotes(env);
+        const count = await env.DB.prepare("SELECT COUNT(*) AS n FROM notes").first<{n:number}>();
+        if ((count?.n || 0) >= NOTE_MAX_COUNT)
+          return json({error:"Đã đạt giới hạn "+NOTE_MAX_COUNT+" ghi chú. Hãy xóa bớt ghi chú cũ."},413);
+        const title = safeText(body?.title, NOTE_TITLE_MAX).trim() || "Ghi chú mới";
+        const content = safeText(body?.content, NOTE_MAX_CHARS);
+        if (typeof body?.content === "string" && body.content.length > NOTE_MAX_CHARS)
+          return json({error:"Nội dung ghi chú vượt giới hạn "+NOTE_MAX_CHARS.toLocaleString("vi-VN")+" ký tự."},413);
+        const color = typeof body?.color === "string" && NOTE_COLORS.includes(body.color) ? body.color : "";
+        const nid = id(), stamp = now();
+        await env.DB.prepare(
+          "INSERT INTO notes(id,title,content,color,created_at,updated_at) VALUES(?,?,?,?,?,?)"
+        ).bind(nid,title,content,color,stamp,stamp).run();
+        return json({ id:nid,title,content,color,created_at:stamp,updated_at:stamp },201);
+      }
+      const noteId = routeId(path,"notes");
+      if (noteId && request.method === "GET") {
+        await ensureNotes(env);
+        const note = await env.DB.prepare(
+          "SELECT id,title,content,color,created_at,updated_at FROM notes WHERE id=?"
+        ).bind(noteId).first();
+        if (!note) return json({error:"Không tìm thấy ghi chú."},404);
+        return json({ note });
+      }
+      if (noteId && request.method === "PATCH") {
+        const body:any = await request.json().catch(() => null);
+        if (!body || typeof body !== "object") return json({error:"Dữ liệu không hợp lệ."},400);
+        const sets:string[] = [], vals:any[] = [];
+        if (typeof body.title === "string") {
+          const title = safeText(body.title, NOTE_TITLE_MAX).trim();
+          if (!title) return json({error:"Tiêu đề không được để trống."},400);
+          sets.push("title=?"); vals.push(title);
+        }
+        if (typeof body.content === "string") {
+          if (body.content.length > NOTE_MAX_CHARS)
+            return json({error:"Nội dung ghi chú vượt giới hạn "+NOTE_MAX_CHARS.toLocaleString("vi-VN")+" ký tự."},413);
+          sets.push("content=?"); vals.push(body.content);
+        }
+        if (typeof body.color === "string") {
+          sets.push("color=?"); vals.push(NOTE_COLORS.includes(body.color) ? body.color : "");
+        }
+        if (!sets.length) return json({error:"Không có gì để cập nhật."},400);
+        sets.push("updated_at=?"); vals.push(now(), noteId);
+        await env.DB.prepare("UPDATE notes SET "+sets.join(",")+" WHERE id=?").bind(...vals).run();
+        return json({ok:true});
+      }
+      if (noteId && request.method === "DELETE") {
+        await ensureNotes(env);
+        await env.DB.prepare("DELETE FROM notes WHERE id=?").bind(noteId).run();
         return json({ok:true});
       }
 
