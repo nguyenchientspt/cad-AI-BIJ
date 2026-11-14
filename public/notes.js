@@ -1,6 +1,8 @@
-/* CAD AI Private - Quyen ghi chu nhanh (notes) v3.5.0
+/* CAD AI Private - Quyen ghi chu nhanh (notes) v3.5.1
  * Luu tren Cloudflare D1 qua /api/notes; nút nổi 📝 mở sổ ghi chú đè lên giao diện.
  * Có thể thu nhỏ / mở rộng: bấm nút 📝 để mở sổ, bấm Đóng / ESC / bấm nền để thu nhỏ lại thành nút.
+ * v3.5.1: sắp xếp thứ tự — 4 kiểu (mới cập nhật / ngày tạo / tên A→Z / tự kéo thả),
+ *          thứ tự tự chọn lưu trên Cloudflare D1 (cột sort_order) nên đồng bộ mọi thiết bị.
  */
 (() => {
   "use strict";
@@ -28,12 +30,21 @@
     .nhead{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 14px;
       border-bottom:1px solid var(--line);font-weight:650}
     .nhead small{color:var(--muted);font-weight:400;font-size:11px}
+    .ntools{display:flex;gap:8px;align-items:center;padding:8px 14px;border-bottom:1px solid var(--line);
+      font-size:12px;color:var(--muted)}
+    .ntools select{background:#1c2c44;color:var(--text);border:1px solid #344b69;border-radius:7px;
+      padding:3px 6px;font-size:12px;outline:none}
+    .ntools small{margin-left:auto;color:var(--muted);font-size:11px}
     .nbody{overflow:auto;padding:10px 12px;display:flex;flex-direction:column;gap:4px;min-height:120px}
     .nact2{display:flex;gap:8px;justify-content:space-between;align-items:center;padding:10px 12px;
       border-top:1px solid var(--line);flex-wrap:wrap}
     .nrow{display:flex;gap:9px;align-items:stretch;width:100%;text-align:left;background:transparent;
       border-color:transparent;border-radius:8px;padding:8px 9px}
     .nrow:hover{background:#243147;border-color:#344b69}
+    .nrow .grab{flex:0 0 16px;display:grid;place-items:center;cursor:grab;user-select:none;
+      color:#7d90ad;font-size:12px;letter-spacing:-2px;touch-action:none;align-self:center}
+    .nrow .grab:hover{color:#aebdd4}
+    .nrow.dragging{opacity:.55;outline:1px dashed #3979c1;background:#1c2c44}
     .nrow .bar{width:4px;border-radius:2px;flex:0 0 4px;background:#2a3547}
     .nrow.c-yellow .bar{background:${COLORS.yellow}}.nrow.c-blue .bar{background:${COLORS.blue}}
     .nrow.c-green .bar{background:${COLORS.green}}.nrow.c-red .bar{background:${COLORS.red}}
@@ -90,6 +101,14 @@
     <div class="nbox">
       <div class="nhead"><span>📝 Sổ ghi chú <small id="nCount"></small></span>
         <button type="button" id="nClose" title="Thu nhỏ lại thành nút">✕</button></div>
+      <div class="ntools"><label for="nSort">Sắp xếp:</label>
+        <select id="nSort">
+          <option value="new">Mới cập nhật</option>
+          <option value="created">Ngày tạo</option>
+          <option value="title">Tên A→Z</option>
+          <option value="manual">Tự kéo thả</option>
+        </select>
+        <small id="nHint"></small></div>
       <div class="nbody" id="nList"></div>
       <div class="nact2"><small style="color:var(--muted);font-size:11px">Lưu trên Cloudflare · đồng bộ mọi thiết bị</small>
         <button type="button" class="primary" id="nNew" style="background:#285e9e;border-color:#3979c1">＋ Ghi chú mới</button></div>
@@ -120,13 +139,92 @@
     </div>`;
   document.body.append(editor);
 
-  const listEl = $id("nList"), countEl = $id("nCount");
+  const listEl = $id("nList"), countEl = $id("nCount"), sortSel = $id("nSort"), hintEl = $id("nHint");
   const titleEl = $id("neTitle"), contentEl = $id("neContent"),
         charsEl = $id("neChars"), savedEl = $id("neSaved"), colorsEl = $id("neColors");
   let cur = null;          // ghi chú đang mở: {id,title,content,color,...}
   let saveTimer = null;    // hẹn giờ tự lưu
   let dirty = false;       // có thay đổi chưa lưu
   let listOpen = false;
+  let cache = [];          // danh sách ghi chú mới nhất từ máy chủ
+  let justDragged = false; // chặn mở ghi chú ngay sau khi kéo xong
+
+  // ---------- Sắp xếp ----------
+  const SORT_KEYS = ["new", "created", "title", "manual"];
+  let sortMode = "new";
+  try {
+    const s = localStorage.getItem("notesSort");
+    if (s && SORT_KEYS.includes(s)) sortMode = s;
+  } catch {}
+  const COLL = new Intl.Collator("vi", { numeric: true, sensitivity: "base" });
+  const byDateDesc = (k) => (a, b) => (a[k] < b[k] ? 1 : a[k] > b[k] ? -1 : 0);
+  const SORTS = {
+    new: byDateDesc("updated_at"),
+    created: byDateDesc("created_at"),
+    title: (a, b) => COLL.compare(a.title || "", b.title || ""),
+    manual: (a, b) =>
+      (Number(a.sort_order || 0) - Number(b.sort_order || 0)) || byDateDesc("updated_at")(a, b)
+  };
+  sortSel.value = sortMode;
+  hintEl.textContent = sortMode === "manual" ? "Kéo ⋮⋮ đầu dòng để sắp xếp" : "";
+  sortSel.addEventListener("change", () => {
+    sortMode = sortSel.value;
+    try { localStorage.setItem("notesSort", sortMode); } catch {}
+    hintEl.textContent = sortMode === "manual" ? "Kéo ⋮⋮ đầu dòng để sắp xếp" : "";
+    render();
+  });
+
+  async function saveOrder() {
+    const ids = [...listEl.querySelectorAll(".nrow")].map((r) => r.dataset.id).filter(Boolean);
+    if (!ids.length) return;
+    try {
+      await api("/api/notes/reorder", { method: "POST", body: JSON.stringify({ ids }) });
+      ids.forEach((nid, i) => { const n = cache.find((x) => x.id === nid); if (n) n.sort_order = i; });
+      toast("Đã lưu thứ tự ✓");
+    } catch (e) { toast("Không lưu được thứ tự: " + e.message); }
+  }
+
+  // Kéo thả đổi thứ tự (chuột + cảm ứng qua Pointer Events;
+  // listener gắn lên document để bắt trọn cả lúc con trỏ rời khỏi tay kéo)
+  function attachDrag(row, handle) {
+    let startY = 0, moved = false;
+    const rowsInList = () => [...listEl.querySelectorAll(".nrow")];
+    const onMove = (e) => {
+      if (!moved && Math.abs(e.clientY - startY) < 4) return;
+      moved = true;
+      const rect = listEl.getBoundingClientRect();
+      if (e.clientY < rect.top + 20) listEl.scrollTop -= 14;
+      else if (e.clientY > rect.bottom - 20) listEl.scrollTop += 14;
+      let target = null;
+      for (const r of rowsInList()) {
+        if (r === row) continue;
+        const b = r.getBoundingClientRect();
+        if (e.clientY < b.top + b.height / 2) { target = r; break; }
+      }
+      if (target) listEl.insertBefore(row, target);
+      else listEl.append(row);
+    };
+    const onFinish = () => {
+      document.removeEventListener("pointermove", onMove);
+      document.removeEventListener("pointerup", onFinish);
+      document.removeEventListener("pointercancel", onFinish);
+      row.classList.remove("dragging");
+      if (!moved) return;
+      justDragged = true;
+      setTimeout(() => { justDragged = false; }, 350);
+      saveOrder();
+    };
+    handle.addEventListener("pointerdown", (e) => {
+      if (sortMode !== "manual") return;
+      e.preventDefault(); e.stopPropagation();
+      startY = e.clientY; moved = false;
+      row.classList.add("dragging");
+      document.addEventListener("pointermove", onMove);
+      document.addEventListener("pointerup", onFinish);
+      document.addEventListener("pointercancel", onFinish);
+    });
+    handle.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); });
+  }
 
   function fmtDate(iso) {
     const d = new Date(iso);
@@ -137,39 +235,59 @@
   }
   function fmtNum(n) { return Number(n || 0).toLocaleString("vi-VN"); }
 
+  function buildRow(n) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "nrow" + (n.color ? " c-" + n.color : "");
+    row.dataset.id = n.id;
+    const bar = document.createElement("span"); bar.className = "bar";
+    const tx = document.createElement("span"); tx.className = "tx";
+    const t = document.createElement("div"); t.className = "t"; t.textContent = n.title || "Ghi chú chưa đặt tên";
+    const s = document.createElement("div"); s.className = "s";
+    s.textContent = n.snippet ? String(n.snippet).trim() : (n.chars ? "…" : "(trống)");
+    const dmeta = document.createElement("div"); dmeta.className = "d";
+    dmeta.textContent = fmtDate(n.updated_at) + " · " + fmtNum(n.chars) + " ký tự";
+    tx.append(t, s, dmeta);
+    row.append(bar, tx);
+    if (sortMode === "manual") {
+      const grab = document.createElement("span");
+      grab.className = "grab";
+      grab.textContent = "⋮⋮";
+      grab.title = "Kéo để sắp xếp thứ tự";
+      row.prepend(grab);
+      attachDrag(row, grab);
+    }
+    row.onclick = () => {
+      if (justDragged) { justDragged = false; return; }
+      openEditor(n.id).catch((e) => toast(e.message));
+    };
+    return row;
+  }
+
+  function render() {
+    const notes = [...cache].sort(SORTS[sortMode] || SORTS.new);
+    listEl.textContent = "";
+    fabCnt.textContent = notes.length ? (notes.length > 99 ? "99+" : String(notes.length)) : "";
+    countEl.textContent = notes.length ? "· " + notes.length + " ghi chú" : "";
+    if (!notes.length) {
+      const e = document.createElement("div");
+      e.className = "nempty";
+      e.textContent = "Chưa có ghi chú nào. Bấm “＋ Ghi chú mới” để tạo ghi chú đầu tiên.";
+      listEl.append(e);
+      return;
+    }
+    for (const n of notes) listEl.append(buildRow(n));
+  }
+
   // ---------- Danh sách ----------
   async function loadList() {
     listEl.textContent = "Đang tải…";
     try {
       const d = await api("/api/notes");
-      const notes = d.notes || [];
-      listEl.textContent = "";
-      fabCnt.textContent = notes.length ? (notes.length > 99 ? "99+" : String(notes.length)) : "";
-      countEl.textContent = notes.length ? "· " + notes.length + " ghi chú" : "";
-      if (!notes.length) {
-        const e = document.createElement("div");
-        e.className = "nempty";
-        e.textContent = "Chưa có ghi chú nào. Bấm “＋ Ghi chú mới” để tạo ghi chú đầu tiên.";
-        listEl.append(e);
-        return;
-      }
-      for (const n of notes) {
-        const row = document.createElement("button");
-        row.type = "button";
-        row.className = "nrow" + (n.color ? " c-" + n.color : "");
-        const bar = document.createElement("span"); bar.className = "bar";
-        const tx = document.createElement("span"); tx.className = "tx";
-        const t = document.createElement("div"); t.className = "t"; t.textContent = n.title || "Ghi chú chưa đặt tên";
-        const s = document.createElement("div"); s.className = "s";
-        s.textContent = n.snippet ? String(n.snippet).trim() : (n.chars ? "…" : "(trống)");
-        const dmeta = document.createElement("div"); dmeta.className = "d";
-        dmeta.textContent = fmtDate(n.updated_at) + " · " + fmtNum(n.chars) + " ký tự";
-        tx.append(t, s, dmeta);
-        row.append(bar, tx);
-        row.onclick = () => openEditor(n.id).catch((e) => toast(e.message));
-        listEl.append(row);
-      }
+      cache = d.notes || [];
+      render();
     } catch (e) {
+      cache = [];
       listEl.textContent = "";
       const el = document.createElement("div");
       el.className = "nempty";

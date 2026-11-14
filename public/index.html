@@ -43,7 +43,7 @@ body[data-tab=chat] .pcode{display:none}body[data-tab=code] .pchat{display:none}
 .thumbs img{cursor:zoom-in}
 #limProv{width:100%;padding:8px 10px;font-size:14px;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:9px}.uprov-h{margin-top:10px;font-weight:650;border-top:1px solid var(--line);padding-top:8px}.uprov{margin-top:6px}.uprov b{display:block;font-size:12px}.uprov small{display:block}.uprov .bar{margin:2px 0 3px}.ustrip{flex:0 0 auto;display:flex;flex-direction:column;gap:5px;padding:7px 8px;border:1px solid var(--line);border-radius:8px;background:var(--panel);cursor:pointer;font-size:10px;color:var(--muted)}.ustrip:hover,.ustrip:focus{border-color:var(--blue);outline:none}.ustrip .ur{display:flex;align-items:center;gap:6px}.ustrip .ur span{flex:0 0 78px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ustrip .ur .bar{flex:1;height:5px;background:#243147;border-radius:3px;overflow:hidden}.ustrip .ur .bar i{display:block;height:100%;background:var(--green)}.ustrip .ur .bar i.warn{background:#ffb86b}.ustrip .ur .bar i.full{background:#ff6b6b}.ustrip .ur b{flex:0 0 32px;text-align:right;font-weight:600;color:var(--text)}.sidefoot{margin-top:0}.udetail{max-height:none}.udetail div{padding:3px 0}</style></head><body>
 <div class="app" id="app"><div class="vsplit" id="spSide" title="Kéo để đổi độ rộng · bấm đúp để về mặc định"></div>
-<aside class="side"><div class="brand">▣ <span>CAD AI</span> Private <small style="color:#9aa9bc;font-weight:400">v3.5.0</small><button class="dclose" id="drawerClose">✕</button><button class="sidehide hdesk" id="sideHide" title="Ẩn khung lịch sử">«</button></div><div class="newrow"><button class="new" id="new">＋ Cuộc trò chuyện mới</button><button id="newFolder" title="Tạo thư mục / dự án mới">📁＋</button></div>
+<aside class="side"><div class="brand">▣ <span>CAD AI</span> Private <small style="color:#9aa9bc;font-weight:400">v3.5.1</small><button class="dclose" id="drawerClose">✕</button><button class="sidehide hdesk" id="sideHide" title="Ẩn khung lịch sử">«</button></div><div class="newrow"><button class="new" id="new">＋ Cuộc trò chuyện mới</button><button id="newFolder" title="Tạo thư mục / dự án mới">📁＋</button></div>
 <div class="label">Lịch sử hội thoại</div><div class="history" id="history"></div>
 <div class="ustrip" id="ustrip" tabindex="0" role="button" title="Bấm để xem chi tiết &amp; cài đặt hạn mức">Đang tải…</div>
 <div class="sidefoot"><b id="verStatus">Đang kiểm tra phiên bản…</b><br>Tài khoản cá nhân · UTC+7<br>File tải lên không được lưu thành thư viện.</div></aside>
@@ -382,7 +382,7 @@ $('sideHide').onclick=()=>setLY({hideSide:true});$('hideCode').onclick=()=>setLY
 $('btnShowCode').onclick=()=>setLY({hideCode:!LY.hideCode});
 $('btnFocus').onclick=()=>{const on=!(LY.hideSide&&LY.hideCode);setLY({hideSide:on,hideCode:on})};
 applyLayout();
-const UI_VER='3.5.0';
+const UI_VER='3.5.1';
 async function checkVer(){const el=$('verStatus');try{const d=await api('/api/health');if(d.version===UI_VER){el.textContent='Phiên bản '+UI_VER+' · lịch sử D1, tệp Dropbox ✓';el.style.color='#65d6a2'}else{el.textContent='⚠ Giao diện '+UI_VER+' nhưng máy chủ'+(d.version?' là '+d.version:' CHƯA cập nhật');el.style.color='#ffb86b'}}catch{el.textContent='⚠ Chưa kết nối được máy chủ';el.style.color='#ffb86b'}}
 initProviders();loadUsage();checkVer();
 loadHistory().catch(e=>toast('Chưa kết nối server: '+e.message));
