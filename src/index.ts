@@ -45,7 +45,7 @@ export interface Env {
   USD_VND?: string;             // ty gia quy doi hien tren giao dien (mac dinh 26000 dong/USD)
   PRICES?: string;              // JSON gia USD/1 trieu token: {"model":{"in":x,"out":y}}
 }
-const APP_VERSION = "3.5.0";
+const APP_VERSION = "3.5.1";
 const CORS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: CORS });
 const now = () => new Date().toISOString();
@@ -413,8 +413,11 @@ async function ensureNotes(env: Env) {
   await env.DB.prepare(
     "CREATE TABLE IF NOT EXISTS notes(" +
     "id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT 'Ghi chu moi', content TEXT NOT NULL DEFAULT '', " +
-    "color TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+    "color TEXT NOT NULL DEFAULT '', sort_order INTEGER NOT NULL DEFAULT 0, " +
+    "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
   ).run();
+  try { await env.DB.prepare("ALTER TABLE notes ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0").run(); }
+  catch { /* cot sort_order da co san tu v3.5.1 */ }
   await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes(updated_at)").run();
   notesReady = true;
 }
@@ -1680,7 +1683,7 @@ export default {
       if (path === "/api/notes" && request.method === "GET") {
         await ensureNotes(env);
         const rows = await env.DB.prepare(
-          "SELECT id,title,color,created_at,updated_at,LENGTH(content) AS chars," +
+          "SELECT id,title,color,sort_order,created_at,updated_at,LENGTH(content) AS chars," +
           "SUBSTR(REPLACE(REPLACE(content,char(10),' '),char(13),' '),1,90) AS snippet " +
           "FROM notes ORDER BY updated_at DESC LIMIT 300"
         ).all();
@@ -1703,11 +1706,22 @@ export default {
         ).bind(nid,title,content,color,stamp,stamp).run();
         return json({ id:nid,title,content,color,created_at:stamp,updated_at:stamp },201);
       }
+      if (path === "/api/notes/reorder" && request.method === "POST") {
+        await ensureNotes(env);
+        const body:any = await request.json().catch(() => null);
+        const ids = body?.ids;
+        if (!Array.isArray(ids) || !ids.length || ids.length > NOTE_MAX_COUNT ||
+            ids.some((x:any)=>typeof x!=="string"))
+          return json({error:"Danh sách thứ tự không hợp lệ."},400);
+        await env.DB.batch(ids.map((nid:string,i:number)=>
+          env.DB.prepare("UPDATE notes SET sort_order=? WHERE id=?").bind(i,nid)));
+        return json({ok:true,updated:ids.length});
+      }
       const noteId = routeId(path,"notes");
       if (noteId && request.method === "GET") {
         await ensureNotes(env);
         const note = await env.DB.prepare(
-          "SELECT id,title,content,color,created_at,updated_at FROM notes WHERE id=?"
+          "SELECT id,title,content,color,sort_order,created_at,updated_at FROM notes WHERE id=?"
         ).bind(noteId).first();
         if (!note) return json({error:"Không tìm thấy ghi chú."},404);
         return json({ note });
