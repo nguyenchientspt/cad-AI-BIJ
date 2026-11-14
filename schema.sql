@@ -64,3 +64,17 @@ CREATE TABLE IF NOT EXISTS dropbox_connection (
   account_email TEXT,
   updated_at TEXT NOT NULL
 );
+
+-- Ghi chú nhanh: lưu trên Cloudflare D1, dùng chung mọi thiết bị.
+-- Bảng được máy chủ tự tạo ở lần chạy đầu (ensureNotes) nên không cần chạy tay.
+CREATE TABLE IF NOT EXISTS notes (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL DEFAULT 'Ghi chú mới',
+  content TEXT NOT NULL DEFAULT '',
+  color TEXT NOT NULL DEFAULT '',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes(updated_at);
