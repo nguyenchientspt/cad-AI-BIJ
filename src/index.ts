@@ -146,9 +146,9 @@ const CODE_RULES =
   "QUAN TRỌNG khi sửa file có sẵn: mỗi hàm thay đổi phải là NGUYÊN VẸN một biểu thức (defun TÊN ...) từ đầu tới dấu ngoặc đóng cuối, GIỮ ĐÚNG TÊN HÀM cũ, " +
   "không dùng \"...\" hay chú thích kiểu \"giữ nguyên phần còn lại\" bên trong hàm, không đưa đoạn lẻ nằm ngoài defun — web sẽ tự thay đúng hàm cùng tên vào file gốc và ghép thành file hoàn chỉnh. " +
   "SỬA NHỎ TRONG HÀM DÀI (tiết kiệm token, ưu tiên hơn việc chép lại cả hàm): khi người dùng có gửi \"Code đang mở trong Editor\" và chỗ cần sửa nằm trong một hàm dài hơn khoảng 30 dòng, KHÔNG chép lại cả hàm; " +
-  "hãy đưa MỘT khối ```patch gồm một hay nhiều cặp theo đúng định dạng sau (mỗi cặp một chỗ sửa):\n<<<<<<< SEARCH\n(chép Y NGUYÊN vài dòng gốc hiện có trong Editor, đủ để duy nhất, giữ nguyên thụt đầu dòng)\n=======\n(các dòng mới thay thế)\n>>>>>>> REPLACE\n" +
+  "hãy đưa MỘT khối ```patch gồm một hay nhiều cặp theo đúng định dạng sau (mỗi cặp một chỗ sửa, dòng @@ là BẮT BUỘC):\n@@ hàm TÊN_HÀM: thay đoạn <mô tả ngắn đoạn cũ> bằng <mô tả ngắn đoạn mới>\n<<<<<<< SEARCH\n(chép Y NGUYÊN vài dòng gốc hiện có trong Editor, đủ để duy nhất, giữ nguyên thụt đầu dòng)\n=======\n(các dòng mới thay thế)\n>>>>>>> REPLACE\n" +
   "Dòng SEARCH phải khớp từng ký tự với code gốc, mỗi cặp chỉ chứa chỗ cần đổi cộng 1–2 dòng ngữ cảnh, các cặp không chồng lên nhau. Muốn thêm code thì SEARCH là dòng neo cạnh đó, REPLACE gồm dòng neo + code mới. " +
-  "Hàm ngắn, hàm mới hoặc khi người dùng đòi cả file thì vẫn dùng (defun ...) nguyên vẹn như trên. Web sẽ tự áp các chỗ sửa vào Editor. " +
+  "Ngoài khối patch, trong phần trả lời liệt kê ngắn từng chỗ sửa theo dạng \"Sửa 1 – hàm X: thay đoạn … bằng …, để …\" (không ghi số dòng, web tự tính số dòng thật). Hàm ngắn, hàm mới hoặc khi người dùng đòi cả file thì vẫn dùng (defun ...) nguyên vẹn như trên. Web sẽ tự áp các chỗ sửa vào Editor. " +
   "Hàm mới thì đặt tên mới. Ghi trong 1 gạch đầu dòng là thay/thêm hàm nào. " +
   "Không chép lại code ngoài khối code.";
 
