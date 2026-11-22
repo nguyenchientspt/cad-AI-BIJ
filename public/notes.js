@@ -417,7 +417,56 @@
   }
 
   // ---------- Sự kiện ----------
-  fab.onclick = () => { if (listOpen) closeList(); else openList(); };
+  // v3.6: bong bóng nổi kéo-thả như bong bóng chat (Messenger): kéo đi đâu cũng được, thả ra tự hút vào mép gần nhất, nhớ vị trí.
+  (function makeBubble() {
+    const st = document.createElement("style");
+    st.textContent = ".notes-fab{touch-action:none;user-select:none;-webkit-user-select:none;transition:left .22s cubic-bezier(.2,.9,.3,1.2),top .22s cubic-bezier(.2,.9,.3,1.2),transform .15s,opacity .2s}.notes-fab.drag{transition:none;transform:scale(1.12);box-shadow:0 8px 24px #0009;opacity:1}.notes-fab.idle{opacity:.55}";
+    document.head.append(st);
+    const KEY = "notesFabPos", M = 8;
+    const size = () => fab.offsetWidth || 46;
+    const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+    const place = (x, y) => { fab.style.left = x + "px"; fab.style.top = y + "px"; fab.style.right = "auto"; fab.style.bottom = "auto"; };
+    const snap = (x, y, save) => {
+      const W = window.innerWidth, H = window.innerHeight, sz = size();
+      const side = x + sz / 2 < W / 2 ? "L" : "R";
+      const nx = side === "L" ? M : W - sz - M, ny = clamp(y, M, H - sz - M);
+      place(nx, ny);
+      if (save) try { localStorage.setItem(KEY, JSON.stringify({ side, ry: ny / Math.max(1, H - sz) })); } catch {}
+    };
+    const restore = () => {
+      let p = null; try { p = JSON.parse(localStorage.getItem(KEY) || "null"); } catch {}
+      const W = window.innerWidth, H = window.innerHeight, sz = size();
+      if (p && (p.side === "L" || p.side === "R")) snap(p.side === "L" ? 0 : W, clamp(p.ry, 0, 1) * (H - sz), false);
+      else snap(W, H * 0.42, false);
+    };
+    let idleT; const wake = () => { fab.classList.remove("idle"); clearTimeout(idleT); idleT = setTimeout(() => fab.classList.add("idle"), 3000); };
+    let start = null, moved = false, suppress = false;
+    fab.addEventListener("pointerdown", e => {
+      if (e.button !== undefined && e.button !== 0) return;
+      const r = fab.getBoundingClientRect();
+      start = { px: e.clientX, py: e.clientY, ox: e.clientX - r.left, oy: e.clientY - r.top, id: e.pointerId };
+      moved = false; wake();
+    });
+    window.addEventListener("pointermove", e => {
+      if (!start || e.pointerId !== start.id) return;
+      if (!moved && Math.hypot(e.clientX - start.px, e.clientY - start.py) < 6) return;
+      if (!moved) { moved = true; fab.classList.add("drag"); try { fab.setPointerCapture(start.id); } catch {} }
+      const sz = size();
+      place(clamp(e.clientX - start.ox, 0, window.innerWidth - sz), clamp(e.clientY - start.oy, 0, window.innerHeight - sz));
+      e.preventDefault();
+    }, { passive: false });
+    const end = e => {
+      if (!start || (e && e.pointerId !== start.id)) return;
+      if (moved) { const r = fab.getBoundingClientRect(); fab.classList.remove("drag"); snap(r.left, r.top, true); suppress = true; setTimeout(() => { suppress = false; }, 50); }
+      start = null; wake();
+    };
+    window.addEventListener("pointerup", end); window.addEventListener("pointercancel", end);
+    window.addEventListener("resize", restore);
+    fab.addEventListener("mouseenter", wake);
+    restore(); wake();
+    fab._wasDragged = () => suppress;
+  })();
+  fab.onclick = e => { if (fab._wasDragged && fab._wasDragged()) { e.preventDefault(); return; } if (listOpen) closeList(); else openList(); };
   modal.addEventListener("click", (e) => { if (e.target === modal) closeList(); });
   $id("nClose").onclick = closeList;
   $id("nNew").onclick = () => newNote().catch(() => {});
