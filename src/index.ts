@@ -15,6 +15,7 @@ export interface Env {
   GLM_API_KEY?: string;
   GLM_MODEL?: string;
   GLM_BASE_URL?: string;
+  GLM_VISION_MODEL?: string;
   ANTHROPIC_API_KEY?: string;
   OPENAI_API_KEY?: string;
   OPENAI_MODEL?: string;
@@ -1881,9 +1882,9 @@ export default {
 
       if (path === "/api/chat" && request.method === "POST") {
         const body:any = await request.json();
-        const provider = safeText(body.provider, 20);
+        let provider = safeText(body.provider, 20);
         if (!PROVIDER_IDS.includes(provider)) return json({ error: "Model không hợp lệ." }, 400);
-        const wantModel = safeText(body.model, 100).trim();
+        let wantModel = safeText(body.model, 100).trim();
         const answerMode = body.mode === "explain" ? "explain" : "code";
         const conversationId = safeText(body.conversationId,50);
         const editFromMessageId = safeText(body.editFromMessageId, 50);
@@ -1930,8 +1931,22 @@ export default {
           }
           if (total > 20000000) return json({error:"Tổng dung lượng ảnh quá lớn. Hãy gửi ít ảnh hơn."},413);
         }
-        if (images.length && provider === "deepseek")
-          return json({error:"Model DeepSeek đang chọn không được xác nhận hỗ trợ ảnh. Để tránh AI đoán nội dung, ảnh chưa được gửi. Hãy chuyển sang Claude hoặc ChatGPT (OpenAI), rồi gửi lại."},400);
+        // Tự chuyển model khi có ảnh mà model đang chọn chỉ đọc chữ (DeepSeek, GLM-5.x không có chữ V)
+        let autoSwitchNote = "";
+        {
+          const blind = provider === "deepseek" || (provider === "glm" && !/\dv\b|vision|-v\b/i.test(wantModel || env.GLM_MODEL || "glm-5.2"));
+          if (images.length && blind && provider === "glm") {
+            const vm = env.GLM_VISION_MODEL || "glm-5v-turbo";
+            autoSwitchNote = "Hệ thống đã tự chuyển lượt này từ " + (wantModel || "GLM") + " sang " + vm + " (bản GLM xem được ảnh) vì có ảnh đính kèm. Mở đầu câu trả lời bằng đúng 1 dòng ngắn báo việc này, rồi trả lời bình thường.";
+            wantModel = vm;
+          } else if (images.length && blind) {
+            const alt = ["claude", "openai"].find(id => { const p = getProv(env, id); return !!p && isConfigured(p); });
+            if (!alt) return json({error:"Model đang chọn không xem được ảnh và chưa có API key Claude/ChatGPT để tự chuyển. Hãy bỏ ảnh hoặc thêm key."},400);
+            const from = wantModel || provider;
+            provider = alt; wantModel = "";
+            autoSwitchNote = "Hệ thống đã tự chuyển lượt này từ " + from + " sang " + (getProv(env, alt)?.label || alt) + " vì có ảnh đính kèm. Mở đầu câu trả lời bằng đúng 1 dòng ngắn báo việc này, rồi trả lời bình thường.";
+          }
+        }
         if (!userText && images.length && !textFiles.length) userText = "Hãy xem và phân tích ảnh đính kèm.";
         if (!userText && textFiles.length) userText = "Hãy đọc kỹ tệp văn bản đính kèm và thực hiện yêu cầu trong đó.";
         let skippedFilesNote = "";
@@ -2075,6 +2090,7 @@ export default {
           ...history,
           ...(answerMode === "explain" ? [{ role:"system", grp:"dyn", content:EXPLAIN_RULES }] : (body.mode === "code" ? [{ role:"system", grp:"dyn", content:CODE_RULES }] : [])),
           ...(images.length ? [{ role:"system", grp:"dyn", content:IMAGE_MEMORY_RULES }] : []),
+          ...(autoSwitchNote ? [{ role:"system", grp:"dyn", content:autoSwitchNote }] : []),
           ...(droppedImages ? [{ role:"system", grp:"dyn", content:"Lưu ý: model GLM này chỉ đọc văn bản, người dùng có gửi kèm ảnh nhưng hệ thống không chuyển ảnh sang được. Hãy nói ngắn gọn rằng bạn không xem được ảnh và đề nghị đổi sang model có khả năng nhìn ảnh (Claude, ChatGPT, Qwen-VL) hoặc gõ lại nội dung ảnh." }] : []),
           ...(skippedFilesNote ? [{ role:"system", grp:"dyn", content:skippedFilesNote }] : []),
           ...(userText.startsWith("↩ Trả lời đoạn:") ? [{ role:"system", grp:"dyn", content:REPLY_RULES }] : []),
