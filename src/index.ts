@@ -555,15 +555,21 @@ async function dropboxDownload(token: string, path: string) {
   return response;
 }
 async function dropboxUpload(token: string, path: string, contents: BodyInit) {
-  const response = await fetch("https://content.dropboxapi.com/2/files/upload",{
-    method:"POST",
-    headers:{
-      "authorization":"Bearer "+token,
-      "content-type":"application/octet-stream",
-      "Dropbox-API-Arg":dbxArg({path,mode:"overwrite",autorename:false,mute:true})
-    },
-    body:contents
-  });
+  // Lỗi 5xx/429 (vd 520 của Cloudflare) thường chỉ là nhất thời → thử lại tối đa 3 lần
+  let response!: Response;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    response = await fetch("https://content.dropboxapi.com/2/files/upload",{
+      method:"POST",
+      headers:{
+        "authorization":"Bearer "+token,
+        "content-type":"application/octet-stream",
+        "Dropbox-API-Arg":dbxArg({path,mode:"overwrite",autorename:false,mute:true})
+      },
+      body:contents
+    });
+    if (response.ok || !(response.status >= 500 || response.status === 429)) break;
+    await new Promise(r => setTimeout(r, 700 * (attempt + 1)));
+  }
   if (!response.ok) {
     const detail = await response.text().catch(() => "");
     throw new Error("Không lưu được Dropbox "+path+": "+safeText(detail || response.statusText,240));
