@@ -1935,9 +1935,18 @@ export default {
         let autoSwitchNote = "";
         {
           const blind = provider === "deepseek" || (provider === "glm" && !/\dv\b|vision|-v\b/i.test(wantModel || env.GLM_MODEL || "glm-5.2"));
-          if (images.length && blind && provider === "glm") {
+          // Cuộc chat đã từng có ảnh (ảnh lưu trong D1) mà model GLM chữ-only → cũng dùng bản xem được ảnh
+          let hadImages = false;
+          if (!images.length && provider === "glm" && blind && conversationId) {
+            try {
+              await ensureChatImages(env);
+              const r = await env.DB.prepare("SELECT 1 AS x FROM chat_images WHERE conversation_id=? LIMIT 1").bind(conversationId).first();
+              hadImages = !!r;
+            } catch {}
+          }
+          if ((images.length || hadImages) && blind && provider === "glm") {
             const vm = env.GLM_VISION_MODEL || "glm-5v-turbo";
-            autoSwitchNote = "Hệ thống đã tự chuyển lượt này từ " + (wantModel || "GLM") + " sang " + vm + " (bản GLM xem được ảnh) vì có ảnh đính kèm. Mở đầu câu trả lời bằng đúng 1 dòng ngắn báo việc này, rồi trả lời bình thường.";
+            autoSwitchNote = "Hệ thống đã tự chuyển lượt này từ " + (wantModel || "GLM") + " sang " + vm + " (bản GLM xem được ảnh) vì cuộc trò chuyện này có ảnh. Mở đầu câu trả lời bằng đúng 1 dòng ngắn báo việc này, rồi trả lời bình thường.";
             wantModel = vm;
           } else if (images.length && blind) {
             const alt = ["claude", "openai"].find(id => { const p = getProv(env, id); return !!p && isConfigured(p); });
