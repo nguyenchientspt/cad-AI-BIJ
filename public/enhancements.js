@@ -1264,12 +1264,49 @@
   };
 
   const originalToast = toast;
+  // ---- Nhật ký lỗi: báo lỗi nằm lâu hơn (chạm để tắt) và lưu lại để xem/copy sau ----
+  const ERR_RX = /lỗi|nhà cung cấp|error|invalid|hạn mức|hết số dư|quota|rate limit|timeout|hết thời gian|unauthorized|401|403|404|429|5\d\d\b|không hợp lệ|thất bại|failed/i;
+  function logErr(msg) {
+    try {
+      const arr = JSON.parse(localStorage.getItem("errLog") || "[]");
+      arr.unshift({ t: new Date().toLocaleString("vi-VN"), m: String(msg).slice(0, 1500), p: ($("provider") || {}).value || "", md: ($("model") || {}).value || "" });
+      localStorage.setItem("errLog", JSON.stringify(arr.slice(0, 40)));
+    } catch {}
+  }
   toast = message => {
     if (stopRequested && /abort|cancel|dừng/i.test(String(message))) {
       return originalToast("Đã dừng phản hồi.");
     }
-    return originalToast(message);
+    const r = originalToast(message);
+    if (ERR_RX.test(String(message)) && !/^✓/.test(String(message))) {
+      logErr(message);
+      try {
+        const el = $("toast");
+        clearTimeout(toastT);
+        el.textContent = "⚠ " + String(message) + "  (chạm để tắt · xem lại ở ⚙ Cài đặt → 📋 Lỗi gần đây)";
+        el.style.display = "block";
+        el.style.cursor = "pointer";
+        el.onclick = () => { el.style.display = "none"; el.onclick = null; };
+        toastT = setTimeout(() => { el.style.display = "none"; el.onclick = null; }, 60000);
+      } catch {}
+    }
+    return r;
   };
+  const errBtn = document.createElement("button");
+  errBtn.type = "button"; errBtn.className = "limbtn"; errBtn.textContent = "📋 Lỗi gần đây";
+  errBtn.onclick = () => {
+    let arr = []; try { arr = JSON.parse(localStorage.getItem("errLog") || "[]"); } catch {}
+    const text = arr.length ? arr.map(e => "[" + e.t + "] " + e.p + "/" + e.md + "\n" + e.m).join("\n\n") : "Chưa có lỗi nào được ghi lại.";
+    const ov = document.createElement("div");
+    ov.className = "modal";
+    ov.innerHTML = '<div class="mbox"><h3>Lỗi gần đây</h3><div class="setbody"><textarea readonly style="width:100%;height:50vh;font:12px/1.5 Consolas,monospace"></textarea></div><div class="mact"><button class="ecl">Xóa nhật ký</button><button class="ecp">Sao chép</button><button class="ecx">Đóng</button></div></div>';
+    ov.querySelector("textarea").value = text;
+    ov.querySelector(".ecx").onclick = () => ov.remove();
+    ov.querySelector(".ecl").onclick = () => { try { localStorage.removeItem("errLog"); } catch {} ov.querySelector("textarea").value = "Đã xóa."; };
+    ov.querySelector(".ecp").onclick = () => { try { navigator.clipboard.writeText(ov.querySelector("textarea").value); } catch { ov.querySelector("textarea").select(); document.execCommand("copy"); } };
+    document.body.append(ov);
+  };
+  (document.querySelector(".setbody") || document.body).append(errBtn);
 
   // ---- Ô nhập tự giãn khi gõ hoặc đính kèm tệp ----
   const promptBox = $("prompt");

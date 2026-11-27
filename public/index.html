@@ -278,7 +278,10 @@ const cur=$('code').value;if(cur&&!/^;; Vùng code AutoLISP/.test(cur.trim()))ad
 return list}
 // Tra ve {code,name,mode,replaced,added} hoac null neu khong ghep duoc (thi dung code moi nguyen ban)
 function mergeLispPatch(patch){const pDefs=defunMap(patch);if(!pDefs.size)return null;let best=null;
-for(const c of lispCandidates()){const bDefs=defunMap(c.text);let hit=0;for(const k of pDefs.keys())if(bDefs.has(k))hit++;if(!hit)continue;const score=hit*10+c.pri;if(!best||score>best.score)best={...c,bDefs,hit,score}}
+const cands=lispCandidates().filter(c=>{if(c.text.trim()===patch.trim())return false;if(c.pri===4){const bd=defunMap(c.text);if(bd.size&&[...bd.keys()].every(k=>pDefs.has(k)))return false}return true});
+for(const c of cands){const bDefs=defunMap(c.text);let hit=0;for(const k of pDefs.keys())if(bDefs.has(k))hit++;if(!hit)continue;const score=hit*10+c.pri;if(!best||score>best.score)best={...c,bDefs,hit,score}}
+// Không trùng hàm nào (AI viết lệnh mới) → thêm vào cuối file .lsp đang làm trong hội thoại này
+if(!best){let fb=null;for(const c of cands){const bDefs=defunMap(c.text);if(!bDefs.size)continue;if(!fb||c.pri>fb.pri||(c.pri===fb.pri&&c.text.length>fb.text.length))fb={...c,bDefs,hit:0,score:0}}best=fb}
 if(!best)return null;
 // Neu doan tra ve gan nhu la ca file thi thay toan bo
 if(best.bDefs.size&&best.hit>=Math.max(2,Math.ceil(best.bDefs.size*.8))&&patch.length>=best.text.length*.6)return{code:patch.trim()+'\n',name:best.name,mode:'full',replaced:[],added:[],base:best.text};
