@@ -142,6 +142,67 @@
   window.CAD_MODE = readMode();
   paintModeSel();
 
+  // ---- v3.7: TỰ ĐỘNG chọn kiểu trả lời + có gửi code Editor hay không (bỏ các nút Giải thích/Viết code, Lưu lịch sử, Gửi code Editor) ----
+  const noMark = x => String(x || "").normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").toLowerCase();
+  const isRealCode = c => !!String(c || "").trim() && !/^;; Vùng code AutoLISP/.test(String(c).trim());
+  const defNames = code => { const out = new Set(); const re = /\(\s*defun\s+([^\s()]+)/gi; let m; while ((m = re.exec(code || ""))) out.add(m[1].toLowerCase()); return out; };
+  const RX = {
+    write: /\b(word|excel|xlsx|docx|bang tinh|bao cao|van ban|doan van|thuyet minh|cong van|email|thu gui|de xuat|bien ban|lap bang|ke bang|tao bang|bang (khoi luong|thong ke|tong hop|so sanh)|khoi luong|du toan|slide|trinh bay)\b/,
+    code: /\b(viet|sua|chinh|them|bo sung|tao (lenh|ham|lisp|tool|code)|fix|toi uu|cap nhat|gop|tach|doi ten|lam (lenh|lisp|tool|code|cho toi)|khong chay|bi loi|bao loi|error|bug|cho toi file|xuat file lsp|cai tien|nang cap|chuyen sang|ap dung|thay (doan|ham|code)|can bang)\b/,
+    codeNoun: /\b(code|lisp|defun|ham|lenh|loi|nil)\b/,
+    explain: /\b(la gi|tai sao|vi sao|giai thich|nghia la|the nao|nhu nao|ra sao|co nen|khac gi|khac nhau|so sanh|huong dan|cach dung|su dung|co duoc khong|co the .* khong|bao nhieu|o dau|khi nao|nen dung|tu van|y nghia|hieu sao|tom tat|danh gia|lam gi|dung de|hoat dong|co tac dung|chuc nang gi|cam on)\b/,
+    follow: /^(?:\s*(?:ok|oke|okay|duoc|dc|tiep|di|lam|luon|nhe|nha|ban|oi|dong y|co|yes|uh|u|vang|chuan|tot|ngon|chay roi|van|loi|chua|khong|ko|duoc roi|thu lai|lai)\b[\s.!?,]*)+$/
+  };
+  window.CAD_LAST_MODE = window.CAD_LAST_MODE || "explain";
+  function decideAuto(text, editorCode, files) {
+    const t = noMark(text), hasEd = isRealCode(editorCode);
+    const names = hasEd ? defNames(editorCode) : new Set();
+    const mentionsFn = [...names].some(n => n.length > 2 && t.includes(noMark(n)));
+    const lspFile = (files || []).some(f => /\.(lsp|mnl|dcl|scr)$/i.test(f && f.name || ""));
+    const pastedCode = /\(\s*(defun|setq|command|entget|vl-|vla-)/i.test(text || "");
+    let mode, why;
+    if (RX.follow.test(t) && t.length < 40) { mode = window.CAD_LAST_MODE; why = "tiếp tục như lượt trước"; }
+    else {
+      let c = 0, e = 0;
+      if (RX.code.test(t)) c += 2;
+      if (RX.codeNoun.test(t)) c += 1;
+      if (pastedCode) c += 2;
+      if (mentionsFn) c += 1;
+      if (lspFile) c += 1;
+      if (RX.explain.test(t)) e += 2;
+      if (/\?\s*$/.test(String(text || "").trim())) e += 1;
+      if (/\b(giai thich|la gi|tai sao|vi sao|nghia la)\b/.test(t)) e += 2;
+      if (RX.write.test(t) && !/\b(lisp|defun|ham|code)\b/.test(t)) { mode = "write"; why = "viết văn bản/bảng"; }
+      else if (c > e) { mode = "code"; why = "có yêu cầu viết/sửa code"; }
+      else if (e > c) { mode = "explain"; why = "câu hỏi cần giải thích"; }
+      else { mode = (hasEd && (mentionsFn || lspFile)) ? "code" : "explain"; why = mode === "code" ? "nhắc tới code đang mở" : "câu hỏi chung"; }
+    }
+    const sendEditor = hasEd && (mode === "code" || mentionsFn || /\b(code|ham|lenh|dong|loi|lisp|doan (code|nay|tren|do)|file lsp|bien|editor|ban nay|o tren|phia tren)\b/.test(t));
+    return { mode, why, sendEditor, lines: hasEd ? String(editorCode).split("\n").length : 0 };
+  }
+  window.CAD_DECIDE = decideAuto;
+  // ẩn các nút/tick cũ; luôn lưu lịch sử
+  try {
+    seg.style.display = "none";
+    const ps = $("persist"); if (ps) { ps.checked = true; ps.closest("label").style.display = "none"; }
+    const et = $("edToggle"); if (et) { et.checked = true; et.closest("label").style.display = "none"; }
+  } catch {}
+  const autoInfo = document.createElement("div");
+  autoInfo.id = "autoInfo";
+  autoInfo.className = "hint";
+  autoInfo.style.cssText = "font-size:11px;opacity:.85";
+  const fi = $("fileInfo"); if (fi) fi.before(autoInfo); else document.querySelector(".composer")?.append(autoInfo);
+  const MODE_LABEL = { code: "🛠 Viết/sửa code", explain: "💬 Giải thích ngắn", write: "📝 Viết văn bản/bảng" };
+  function paintAuto() {
+    const txt = $("prompt").value;
+    if (!txt.trim()) { autoInfo.textContent = "🤖 AI tự chọn cách trả lời và tự quyết có gửi code trong Editor hay không."; return; }
+    const d = decideAuto(txt, $("code").value, []);
+    autoInfo.textContent = "🤖 Tự chọn: " + MODE_LABEL[d.mode] + (d.sendEditor ? " · kèm code Editor (" + d.lines.toLocaleString("vi-VN") + " dòng)" : " · không gửi code Editor") + " — " + d.why;
+  }
+  $("prompt").addEventListener("input", paintAuto);
+  $("code").addEventListener("input", paintAuto);
+  setTimeout(paintAuto, 0);
+
   function updateModes() {
     const provider = $("provider").value;
     for (const [tier, entry] of Object.entries(optTier)) {
@@ -983,7 +1044,16 @@
         const extra = pinned.files.filter(f => !have.has(f.name));
         if (extra.length) body.textFiles = [...extra, ...(Array.isArray(body.textFiles) ? body.textFiles : [])];
       }
-      body.mode = window.CAD_MODE === "code" ? "code" : "explain";
+      {
+        const edNow = $("code").value;
+        const dec = decideAuto(body.message || "", edNow, Array.isArray(body.textFiles) ? body.textFiles : []);
+        body.mode = dec.mode;
+        window.CAD_MODE = dec.mode === "code" ? "code" : "explain";
+        window.CAD_LAST_MODE = dec.mode;
+        body.persist = true;
+        if (!dec.sendEditor) body.editorCode = "";
+        else if (!body.editorCode && isRealCode(edNow) && !body.largeFilePlan) body.editorCode = edNow;
+      }
       sentBody = body;
       requestInit = { ...init, body: JSON.stringify(body), signal: activeController.signal };
     }
