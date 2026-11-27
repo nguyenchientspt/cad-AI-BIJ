@@ -1277,17 +1277,19 @@
     if (stopRequested && /abort|cancel|dừng/i.test(String(message))) {
       return originalToast("Đã dừng phản hồi.");
     }
+    try { const t0 = $("toast"); t0.onclick = null; for (const k of ["cursor","fontSize","lineHeight","padding","maxWidth","bottom","left","right","transform","textAlign","opacity"]) t0.style[k] = ""; t0.title = ""; } catch {}
     const r = originalToast(message);
     if (ERR_RX.test(String(message)) && !/^✓/.test(String(message))) {
       logErr(message);
       try {
         const el = $("toast");
         clearTimeout(toastT);
-        el.textContent = "⚠ " + String(message) + "  (chạm để tắt · xem lại ở ⚙ Cài đặt → 📋 Lỗi gần đây)";
-        el.style.display = "block";
-        el.style.cursor = "pointer";
+        const full = String(message).replace(/\s+/g, " ");
+        el.textContent = "⚠ " + (full.length > 110 ? full.slice(0, 110) + "…" : full) + "  ✕";
+        el.title = full;
+        Object.assign(el.style, { display: "block", cursor: "pointer", fontSize: "12px", lineHeight: "1.35", padding: "6px 12px", maxWidth: "min(92vw,460px)", bottom: "8px", left: "auto", right: "8px", transform: "none", textAlign: "left", opacity: ".95" });
         el.onclick = () => { el.style.display = "none"; el.onclick = null; };
-        toastT = setTimeout(() => { el.style.display = "none"; el.onclick = null; }, 60000);
+        toastT = setTimeout(() => { el.style.display = "none"; el.onclick = null; }, 15000);
       } catch {}
     }
     return r;
