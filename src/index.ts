@@ -1987,7 +1987,11 @@ export default {
         }
         // v3.4.5: nap lai cac anh da gui truoc do trong hoi thoai (ban nen gon trong D1) — AI luon con nhin thay anh
         let pastImages: { name: string; mime: string; data: string }[] = [];
-        if (provider !== "deepseek") {
+        // GLM-5.x là model chỉ-văn-bản: gửi image_url sẽ bị Z.ai báo "messages.content.type is invalid"
+        const textOnlyModel = provider === "glm" && !/\dv\b|vision|-v\b/i.test(wantModel || env.GLM_MODEL || "glm-5.2");
+        const droppedImages = textOnlyModel && images.length > 0;
+        if (textOnlyModel) images.length = 0;
+        if (provider !== "deepseek" && !textOnlyModel) {
           await ensureChatImages(env);
           const imgRows = await env.DB.prepare(
             "SELECT name,mime,data FROM chat_images WHERE conversation_id=? ORDER BY rowid DESC LIMIT 12"
@@ -2071,6 +2075,7 @@ export default {
           ...history,
           ...(answerMode === "explain" ? [{ role:"system", grp:"dyn", content:EXPLAIN_RULES }] : (body.mode === "code" ? [{ role:"system", grp:"dyn", content:CODE_RULES }] : [])),
           ...(images.length ? [{ role:"system", grp:"dyn", content:IMAGE_MEMORY_RULES }] : []),
+          ...(droppedImages ? [{ role:"system", grp:"dyn", content:"Lưu ý: model GLM này chỉ đọc văn bản, người dùng có gửi kèm ảnh nhưng hệ thống không chuyển ảnh sang được. Hãy nói ngắn gọn rằng bạn không xem được ảnh và đề nghị đổi sang model có khả năng nhìn ảnh (Claude, ChatGPT, Qwen-VL) hoặc gõ lại nội dung ảnh." }] : []),
           ...(skippedFilesNote ? [{ role:"system", grp:"dyn", content:skippedFilesNote }] : []),
           ...(userText.startsWith("↩ Trả lời đoạn:") ? [{ role:"system", grp:"dyn", content:REPLY_RULES }] : []),
           ...(editorMsg ? [editorMsg] : []),
