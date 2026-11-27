@@ -197,8 +197,15 @@
     const txt = $("prompt").value;
     if (!txt.trim()) { autoInfo.textContent = "🤖 AI tự chọn cách trả lời và tự quyết có gửi code trong Editor hay không."; return; }
     const d = decideAuto(txt, $("code").value, []);
-    autoInfo.textContent = "🤖 Tự chọn: " + MODE_LABEL[d.mode] + (d.sendEditor ? " · kèm code Editor (" + d.lines.toLocaleString("vi-VN") + " dòng)" : " · không gửi code Editor") + " — " + d.why;
+    const nImg = document.querySelectorAll("#atts img").length;
+    const pv = $("provider").value, mv = ($("model").value || "");
+    const blind = nImg && (pv === "deepseek" || (pv === "glm" && !/\dv\b|vision|-v\b/i.test(mv)));
+    autoInfo.textContent = "🤖 Tự chọn: " + MODE_LABEL[d.mode] + (d.sendEditor ? " · kèm code Editor (" + d.lines.toLocaleString("vi-VN") + " dòng)" : " · không gửi code Editor") + " — " + d.why +
+      (blind ? " · 🖼 có ảnh: lượt này tự chuyển sang " + (pv === "glm" ? "glm-5v-turbo" : "Claude/ChatGPT") + " vì " + (mv || pv) + " không xem được ảnh" : "");
   }
+  try { new MutationObserver(paintAuto).observe($("atts"), { childList: true, subtree: true }); } catch {}
+  $("provider").addEventListener("change", paintAuto);
+  $("model").addEventListener("change", paintAuto);
   $("prompt").addEventListener("input", paintAuto);
   $("code").addEventListener("input", paintAuto);
   setTimeout(paintAuto, 0);
