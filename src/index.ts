@@ -1904,6 +1904,7 @@ export default {
         let provider = safeText(body.provider, 20);
         if (!PROVIDER_IDS.includes(provider)) return json({ error: "Model không hợp lệ." }, 400);
         let wantModel = safeText(body.model, 100).trim();
+        const lispRules = safeText(body.lispRules, 4000).trim();
         const answerMode = body.mode === "explain" ? "explain" : "code";
         const conversationId = safeText(body.conversationId,50);
         const editFromMessageId = safeText(body.editFromMessageId, 50);
@@ -2113,6 +2114,7 @@ export default {
           messages: [
           system,
           { role:"system", content:"Trong câu trả lời, hãy nêu ngắn gọn cách tiếp cận hoặc các bước chính để người dùng hiểu giải pháp. Chỉ cung cấp tóm tắt hữu ích, không trình bày suy nghĩ nội bộ chi tiết." },
+          ...(lispRules ? [{ role:"system", content:"QUY TẮC LISP RIÊNG CỦA NGƯỜI DÙNG — luôn tuân theo khi viết hoặc sửa AutoLISP (nếu quy tắc mâu thuẫn với yêu cầu trong tin nhắn thì làm theo tin nhắn):\n" + lispRules }] : []),
           ...(fileSystemMsg ? [fileSystemMsg] : []),
           ...(imagesMsg ? [imagesMsg] : []),
           ...history,
