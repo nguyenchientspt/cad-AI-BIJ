@@ -1058,6 +1058,7 @@
         window.CAD_MODE = dec.mode === "code" ? "code" : "explain";
         window.CAD_LAST_MODE = dec.mode;
         body.persist = true;
+        try { if (window.CAD_GET_RULES) body.lispRules = window.CAD_GET_RULES(); } catch {}
         if (!dec.sendEditor) body.editorCode = "";
         else if (!body.editorCode && isRealCode(edNow) && !body.largeFilePlan) body.editorCode = edNow;
       }
@@ -1645,5 +1646,229 @@
   document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(recoverJobs, 400); });
 
   const version = document.querySelector(".brand small");
-  if (version) version.textContent = "v3.4.8";
+  if (version) version.textContent = "v3.4.9";
+})();
+
+/* ===== v3.4.9: Quy tắc LISP riêng + tự kiểm tra code AutoLISP (chạy trên máy, không tốn token) ===== */
+(() => {
+  const $ = id => document.getElementById(id);
+  const ls = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
+
+  // ---------- 1. Quy tắc LISP của tôi ----------
+  const DEFAULT_RULES = [
+    "- Giữ nguyên tên lệnh (c:...) và hành vi của các lệnh cũ, chỉ sửa đúng phần được yêu cầu.",
+    "- Mỗi lệnh c:... phải có *error* riêng: khôi phục OSMODE, CMDECHO, ORTHOMODE, CLAYER và *error* cũ; Esc không được làm hỏng biến hệ thống.",
+    "- Khai báo biến cục bộ sau dấu / trong defun; biến dùng chung đặt tên dạng *ten*.",
+    "- Không gọi hàm chưa có trong file (trừ hàm AutoLISP/Visual LISP chuẩn); hàm vla-/vlax- thì đảm bảo có (vl-load-com).",
+    "- Trong *error* dùng command-s, không dùng command.",
+    "- Kiểm tra nil trước khi dùng kết quả của getpoint, entsel, ssget, tblsearch.",
+    "- Chuỗi nhắc trên dòng lệnh viết tiếng Việt không dấu.",
+    "- Kết thúc mỗi lệnh c:... bằng (princ).",
+    "- Đơn vị bản vẽ là mm."
+  ].join("\n");
+  window.CAD_DEFAULT_RULES = DEFAULT_RULES;
+  window.CAD_GET_RULES = () => { const v = ls.get("lispRules"); return v == null ? DEFAULT_RULES : v; };
+
+  function openRules() {
+    const ov = document.createElement("div");
+    ov.className = "modal";
+    ov.innerHTML = '<div class="mbox"><h3>Quy tắc LISP của tôi</h3><div class="setbody"><p style="margin:0 0 8px;opacity:.8;font-size:13px">AI luôn làm theo các dòng này khi viết hoặc sửa code. Mỗi quy tắc một dòng. Phần này được cache nên gần như không tốn thêm token.</p><textarea style="width:100%;height:46vh;font:13px/1.5 Consolas,monospace"></textarea></div><div class="mact"><button class="rdef">Về mặc định</button><button class="roff">Tắt hết</button><button class="primary rsave">Lưu</button><button class="rx">Đóng</button></div></div>';
+    const ta = ov.querySelector("textarea");
+    ta.value = window.CAD_GET_RULES();
+    ov.querySelector(".rdef").onclick = () => { ta.value = DEFAULT_RULES; };
+    ov.querySelector(".roff").onclick = () => { ta.value = ""; };
+    ov.querySelector(".rsave").onclick = () => { ls.set("lispRules", ta.value.trim()); ov.remove(); try { toast("Đã lưu quy tắc LISP."); } catch {} };
+    ov.querySelector(".rx").onclick = () => ov.remove();
+    document.body.append(ov);
+  }
+  const rb = document.createElement("button");
+  rb.type = "button"; rb.className = "limbtn"; rb.textContent = "📐 Quy tắc LISP của tôi";
+  rb.onclick = openRules;
+  (document.querySelector(".setbody") || document.body).append(rb);
+
+  // ---------- 2. Bộ kiểm tra AutoLISP ----------
+  const BUILTIN = new Set(("abs acad_colordlg acad_strlsort action_tile add_list alert alloc and angle angtof angtos append apply arx arxload arxunload ascii assoc atan atof atoi atom atoms-family autoarxload autoload boole boundp caaaar caaadr caaar caadar caaddr caadr caar cadaar cadadr cadar caddar cadddr caddr cadr car cdaaar cdaadr cdaar cdadar cdaddr cdadr cdar cddaar cddadr cddar cdddar cddddr cdddr cddr cdr chr client_data_tile close command command-s cond cons cos cvunit defun defun-q defun-q-list-ref defun-q-list-set dictadd dictnext dictremove dictrename dictsearch dimx_tile dimy_tile distance distof done_dialog end_image end_list entdel entget entlast entmake entmakex entmod entnext entsel entupd eq equal eval exit exp expand expt fill_image findfile findtrustedfile fix float foreach function gc gcd get_attr get_tile getangle getcfg getcname getcorner getdist getenv getfiled getint getkword getorient getpoint getpropertyvalue getreal getstring getvar graphscr grclear grdraw grread grtext grvecs handent help if initdget initget inters itoa lambda last layoutlist length list listp load load_dialog log logand logior lsh mapcar max mem member menucmd menugroup min minusp mode_tile namedobjdict nentsel nentselp new_dialog not nth null numberp open or osnap polar prin1 princ print progn prompt quit quote read read-char read-line redraw regapp rem repeat reverse rtos set set_tile setcfg setenv setfunhelp setpropertyvalue setq setvar setview sin slide_image snvalid sqrt ssadd ssdel ssget ssgetfirst sslength ssmemb ssname ssnamex sssetfirst start_dialog start_image start_list startapp strcase strcat strlen subst substr tablet tblnext tblobjname tblsearch term_dialog terpri textbox textpage textscr trace trans type unload_dialog untrace vector_image ver vports wcmatch while write-char write-line xdroom xdsize zerop t nil pi 1+ 1- + - * / = /= < > <= >= ~ ispropertyreadonly dumpallproperties acdimenableupdate *push-error-using-command* *push-error-using-stack* *pop-error-mode* *error* layerstate-save layerstate-restore layerstate-getnames vports ssgetfirst").split(/\s+/));
+  const KNOWN_PREFIX = /^(vl-|vla-|vlax-|vlr-|acet-|acad_|dos_|_)/i;
+
+  function tokenize(src) {
+    const out = []; let i = 0, line = 1; const n = src.length;
+    while (i < n) {
+      const c = src[i];
+      if (c === "\n") { line++; i++; continue; }
+      if (/\s/.test(c)) { i++; continue; }
+      if (c === ";") {
+        if (src[i + 1] === "|") { const e = src.indexOf("|;", i + 2); const end = e < 0 ? n : e + 2; for (let k = i; k < end; k++) if (src[k] === "\n") line++; i = end; }
+        else { while (i < n && src[i] !== "\n") i++; }
+        continue;
+      }
+      if (c === '"') { const st = line; i++; while (i < n && src[i] !== '"') { if (src[i] === "\\") i++; else if (src[i] === "\n") line++; i++; } i++; out.push({ t: "str", line: st }); continue; }
+      if (c === "(" || c === ")" || c === "'") { out.push({ t: c, line }); i++; continue; }
+      let j = i; while (j < n && !/[\s()';"]/.test(src[j])) j++;
+      out.push({ t: "sym", v: src.slice(i, j).toLowerCase(), line }); i = j;
+    }
+    return out;
+  }
+  function parse(tokens) {
+    let p = 0;
+    const read = () => {
+      const tk = tokens[p++];
+      if (!tk) return null;
+      if (tk.t === "'") { const x = read(); return { k: "quote", x, line: tk.line }; }
+      if (tk.t === "(") { const items = []; while (p < tokens.length && tokens[p].t !== ")") items.push(read()); p++; return { k: "list", items, line: tk.line }; }
+      if (tk.t === ")") return { k: "junk", line: tk.line };
+      return tk.t === "sym" ? { k: "sym", v: tk.v, line: tk.line } : { k: "atom", line: tk.line };
+    };
+    const forms = []; while (p < tokens.length) { const f = read(); if (f) forms.push(f); }
+    return forms;
+  }
+
+  function lint(code) {
+    const issues = [];
+    const add = (lv, line, msg) => issues.push({ lv, line, msg });
+    // Ngoặc
+    try {
+      if (typeof checkParens === "function") {
+        const r = checkParens(code);
+        const extra = Math.max(0, r.extraClose || 0), miss = Math.max(0, r.depth || 0);
+        if (r.unclosedString) add("err", 0, "Có chuỗi \" chưa đóng.");
+        if (miss || extra) {
+          add("err", r.line || 0, miss ? "Thiếu " + miss + " dấu ) — bấm vào ô kiểm tra ngoặc ở dưới Editor để tự cân bằng." : (extra ? "Thừa " + extra + " dấu ) — bấm vào ô kiểm tra ngoặc ở dưới Editor để tự cân bằng." : "Ngoặc không cân bằng."));
+        }
+      }
+    } catch {}
+    let forms; try { forms = parse(tokenize(code)); } catch { return issues; }
+    const defs = new Map(), dup = [];
+    const calls = [];
+    const funcs = [];
+    const walk = (node, ctx) => {
+      if (!node) return;
+      if (node.k === "quote") { const x = node.x; if (x && x.k === "list" && x.items[0] && x.items[0].k === "sym" && x.items[0].v === "lambda") walk(x, ctx); return; }
+      if (node.k !== "list" || !node.items.length) return;
+      const [h, ...rest] = node.items;
+      if (h.k !== "sym") { node.items.forEach(x => walk(x, ctx)); return; }
+      const v = h.v;
+      if (v === "defun" || v === "defun-q") {
+        const nm = rest[0] && rest[0].k === "sym" ? rest[0].v : "";
+        if (nm) { if (defs.has(nm)) dup.push({ nm, line: h.line }); defs.set(nm, h.line); }
+        const params = new Set(), locals = new Set();
+        let afterSlash = false;
+        if (rest[1] && rest[1].k === "list") for (const a of rest[1].items) { if (a.k !== "sym") continue; if (a.v === "/") { afterSlash = true; continue; } (afterSlash ? locals : params).add(a.v); }
+        const f = { nm, line: h.line, params, locals, sets: new Map() };
+        funcs.push(f);
+        rest.slice(2).forEach(x => walk(x, { f, bound: new Set([...params, ...locals]) }));
+        return;
+      }
+      if (v === "lambda") { const b = new Set(ctx && ctx.bound); if (rest[0] && rest[0].k === "list") for (const a of rest[0].items) if (a.k === "sym" && a.v !== "/") b.add(a.v); rest.slice(1).forEach(x => walk(x, { ...(ctx || {}), bound: b })); return; }
+      if (v === "quote") return;
+      if (v === "setq") {
+        for (let i = 0; i < rest.length; i += 2) {
+          const s = rest[i]; if (s && s.k === "sym" && ctx && ctx.f && !ctx.bound.has(s.v) && !/^\*.*\*$/.test(s.v) && !ctx.f.sets.has(s.v)) ctx.f.sets.set(s.v, s.line);
+          walk(rest[i + 1], ctx);
+        }
+        return;
+      }
+      if (v === "foreach") { const b = new Set(ctx && ctx.bound); if (rest[0] && rest[0].k === "sym") b.add(rest[0].v); rest.slice(1).forEach(x => walk(x, { ...(ctx || {}), bound: b })); return; }
+      if (v === "cond") { for (const cl of rest) if (cl.k === "list") cl.items.forEach(x => walk(x, ctx)); return; }
+      calls.push({ v, line: h.line, bound: ctx && ctx.bound });
+      rest.forEach(x => walk(x, ctx));
+    };
+    forms.forEach(f => walk(f, null));
+    for (const d of dup) add("warn", d.line, "Hàm " + d.nm + " được định nghĩa 2 lần — bản sau sẽ đè bản trước.");
+    const seen = new Set();
+    for (const c of calls) {
+      if (defs.has(c.v) || BUILTIN.has(c.v) || KNOWN_PREFIX.test(c.v) || (c.bound && c.bound.has(c.v)) || /^[-+]?\d/.test(c.v) || seen.has(c.v)) continue;
+      seen.add(c.v);
+      add("err", c.line, "Gọi hàm " + c.v + " nhưng trong file không có (defun " + c.v + " ...) — AutoCAD sẽ báo no function definition.");
+    }
+    if (/\(\s*vla?x?-/i.test(code) && !/\(\s*vl-load-com\s*\)/i.test(code)) add("warn", 0, "Có dùng hàm vla-/vlax- nhưng thiếu (vl-load-com).");
+    for (const f of funcs) {
+      const g = [...f.sets.keys()].filter(k => !defs.has(k));
+      if (g.length) add("info", f.line, "Hàm " + f.nm + ": biến chưa khai báo cục bộ (" + g.slice(0, 6).join(", ") + (g.length > 6 ? ", …" : "") + ") — có thể làm lệnh khác bị lẫn giá trị.");
+    }
+    return issues;
+  }
+  window.CAD_LINT = lint;
+
+  const defNames = code => { try { return new Set(parse(tokenize(code)).filter(f => f.k === "list" && f.items[0] && f.items[0].k === "sym" && /^defun(-q)?$/.test(f.items[0].v) && f.items[1] && f.items[1].k === "sym").map(f => f.items[1].v)); } catch { return new Set(); } };
+
+  // ---------- 3. Giao diện: thanh kiểm tra dưới Editor ----------
+  const box = document.createElement("div");
+  box.id = "lintBox";
+  box.style.cssText = "font-size:12px;line-height:1.45;padding:4px 10px;border-top:1px solid rgba(128,128,128,.25);cursor:pointer;user-select:none";
+  const list = document.createElement("div");
+  list.style.cssText = "display:none;max-height:28vh;overflow:auto;padding:4px 0";
+  const wrap = document.createElement("div"); wrap.append(box, list);
+  const status = document.querySelector(".pcode .status");
+  if (status) status.before(wrap);
+  let lost = [];
+  let lastIssues = [];
+  let open = false;
+  box.onclick = () => { open = !open; list.style.display = open && lastIssues.length ? "block" : "none"; };
+
+  function goLine(n) {
+    if (!n) return;
+    if (typeof gotoEditorLine === "function") { try { gotoEditorLine(n); return; } catch {} }
+    const ta = $("code"); const L = ta.value.split("\n"); let pos = 0; for (let k = 0; k < n - 1 && k < L.length; k++) pos += L[k].length + 1;
+    ta.focus(); ta.setSelectionRange(pos, pos + (L[n - 1] || "").length);
+  }
+  function render() {
+    const code = $("code").value;
+    if (!code.trim() || /^;; Vùng code AutoLISP/.test(code.trim())) { box.textContent = ""; box.style.display = "none"; list.style.display = "none"; lastIssues = []; return; }
+    box.style.display = "block";
+    const iss = lint(code);
+    for (const nm of lost) iss.unshift({ lv: "err", line: 0, msg: "Hàm " + nm + " có trong bản trước nhưng đã bị mất sau lần sửa của AI." });
+    lastIssues = iss;
+    const nErr = iss.filter(x => x.lv === "err").length, nWarn = iss.filter(x => x.lv === "warn").length, nInfo = iss.filter(x => x.lv === "info").length;
+    box.textContent = !iss.length ? "🔎 Tự kiểm tra: ✅ không thấy lỗi rõ ràng (vẫn nên chạy thử trong AutoCAD)"
+      : "🔎 Tự kiểm tra: " + (nErr ? "❌ " + nErr + " lỗi " : "") + (nWarn ? "⚠ " + nWarn + " cảnh báo " : "") + (nInfo ? "ℹ " + nInfo + " gợi ý " : "") + (open ? "▴" : "▾ bấm để xem");
+    box.style.color = nErr ? "#d9534f" : nWarn ? "#c98a00" : "";
+    list.innerHTML = "";
+    for (const it of iss) {
+      const r = document.createElement("div");
+      r.style.cssText = "padding:2px 0;cursor:" + (it.line ? "pointer" : "default");
+      r.textContent = (it.lv === "err" ? "❌ " : it.lv === "warn" ? "⚠ " : "ℹ ") + (it.line ? "Dòng " + it.line + ": " : "") + it.msg;
+      r.onclick = e => { e.stopPropagation(); goLine(it.line); };
+      list.append(r);
+    }
+    if (iss.some(x => x.lv !== "info")) {
+      const b = document.createElement("button");
+      b.type = "button"; b.textContent = "🤖 Nhờ AI sửa các lỗi này";
+      b.style.cssText = "margin:6px 0 2px;font-size:12px";
+      b.onclick = e => {
+        e.stopPropagation();
+        const txt = "Sửa các lỗi sau trong code ở Editor (chỉ sửa đúng các chỗ này, giữ nguyên phần còn lại):\n" + iss.filter(x => x.lv !== "info").map(x => "- " + (x.line ? "dòng " + x.line + ": " : "") + x.msg).join("\n");
+        const pr = $("prompt"); pr.value = txt; pr.dispatchEvent(new Event("input", { bubbles: true })); pr.focus();
+      };
+      list.append(b);
+    }
+    list.style.display = open && iss.length ? "block" : "none";
+  }
+  let tmr = 0;
+  const schedule = () => { clearTimeout(tmr); tmr = setTimeout(render, 500); };
+  $("code").addEventListener("input", schedule);
+  // Editor bị đổi bằng code (AI trả lời, ghép file) không phát sự kiện input → theo dõi giá trị
+  let prevVal = $("code").value;
+  setInterval(() => {
+    const v = $("code").value;
+    if (v === prevVal) return;
+    const before = defNames(prevVal), after = defNames(v);
+    const bigChange = Math.abs(v.length - prevVal.length) > 30 || before.size !== after.size;
+    if (bigChange && before.size >= 2 && !document.activeElement?.isSameNode($("code"))) {
+      lost = [...before].filter(n => !after.has(n));
+      if (lost.length > Math.max(3, before.size * 0.5)) lost = []; // đổi sang file khác hẳn: không coi là mất hàm
+    } else if (document.activeElement === $("code")) lost = lost.filter(n => !after.has(n));
+    prevVal = v;
+    render();
+    const nErr = lastIssues.filter(x => x.lv === "err").length;
+    if (nErr && bigChange) { open = true; list.style.display = "block"; }
+  }, 700);
+  render();
+
+  // ---------- 4. Hỏi lại trước khi tải file còn lỗi ----------
+  const dl = $("download");
+  if (dl) dl.addEventListener("click", e => {
+    const errs = lastIssues.filter(x => x.lv === "err");
+    if (!errs.length) return;
+    if (!confirm("Code còn " + errs.length + " lỗi:\n\n" + errs.slice(0, 6).map(x => "• " + (x.line ? "Dòng " + x.line + ": " : "") + x.msg).join("\n") + "\n\nVẫn tải file?")) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
 })();
