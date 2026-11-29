@@ -16,6 +16,7 @@ export interface Env {
   GLM_MODEL?: string;
   GLM_BASE_URL?: string;
   GLM_VISION_MODEL?: string;
+  GLM_THINKING?: string;        // "0" = tắt suy nghĩ của GLM
   ANTHROPIC_API_KEY?: string;
   OPENAI_API_KEY?: string;
   OPENAI_MODEL?: string;
@@ -857,15 +858,24 @@ async function providerCall(env: Env, provider: string, modelWanted: string, mes
   } else {
     // v3.5.0: DeepSeek bật chế độ suy nghĩ (thinking) trừ chế độ Giải thích; lỗi tham số thì gửi lại không suy nghĩ.
     let dsThink = provider === "deepseek" && env.DEEPSEEK_THINKING !== "0" && capTok === 0;
+    let glmNoThink = env.GLM_THINKING === "0";
     for (let tries = 0; ; tries++) {
       const body: any = { model, messages: messages.map(({ grp, ...m }) => m), stream: false, ...(maxTok ? (p.base.includes("api.openai.com") ? { max_completion_tokens: maxTok } : { max_tokens: maxTok }) : {}) };
       if (dsThink) { body.thinking = { type: "enabled" }; body.reasoning_effort = String(isFastModel(model) ? env.DEEPSEEK_EFFORT_FAST || "low" : env.DEEPSEEK_EFFORT || "high"); }
+      // GLM (5.x) mặc định suy nghĩ rất lâu: ở chế độ trả lời ngắn (có trần token) thì tắt suy nghĩ để khỏi bị cắt trắng
+      if (provider === "glm" && (capTok > 0 || glmNoThink)) body.thinking = { type: "disabled" };
       resp = await fetch(p.base + "/chat/completions", {
         method: "POST",
         headers: { "Authorization": "Bearer " + p.key, "Content-Type": "application/json" },
         body: JSON.stringify(body),
         ...(signal ? { signal } : {})
       });
+      if (resp.ok && provider === "glm" && tries === 0 && !body.thinking) {
+        // Suy nghĩ hết token mà chưa có chữ nào → gửi lại 1 lần, tắt suy nghĩ
+        const peekJ: any = await resp.clone().json().catch(() => null);
+        const c0 = peekJ?.choices?.[0];
+        if (c0 && !c0.message?.content && c0.finish_reason === "length") { glmNoThink = true; continue; }
+      }
       if (resp.ok || resp.status !== 400 || !dsThink || tries > 0) break;
       const peek = await resp.clone().text();
       if (!/thinking|reasoning/i.test(peek)) break;
