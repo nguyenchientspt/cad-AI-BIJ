@@ -206,8 +206,10 @@
   try { new MutationObserver(paintAuto).observe($("atts"), { childList: true, subtree: true }); } catch {}
   $("provider").addEventListener("change", paintAuto);
   $("model").addEventListener("change", paintAuto);
-  $("prompt").addEventListener("input", paintAuto);
-  $("code").addEventListener("input", paintAuto);
+  let paintT = 0;
+  const paintLater = () => { clearTimeout(paintT); paintT = setTimeout(paintAuto, 350); };
+  $("prompt").addEventListener("input", paintLater);
+  $("code").addEventListener("input", () => { clearTimeout(paintT); paintT = setTimeout(paintAuto, 1500); });
   setTimeout(paintAuto, 0);
 
   function updateModes() {
@@ -1781,8 +1783,11 @@
       add("err", c.line, "Gọi hàm " + c.v + " nhưng trong file không có (defun " + c.v + " ...) — AutoCAD sẽ báo no function definition.");
     }
     if (/\(\s*vla?x?-/i.test(code) && !/\(\s*vl-load-com\s*\)/i.test(code)) add("warn", 0, "Có dùng hàm vla-/vlax- nhưng thiếu (vl-load-com).");
+    // Biến được gán ở từ 2 hàm trở lên, hoặc đặt tên g_xxx / *xxx* → cố ý dùng chung, không nhắc
+    const setCount = new Map();
+    for (const f of funcs) for (const k of f.sets.keys()) setCount.set(k, (setCount.get(k) || 0) + 1);
     for (const f of funcs) {
-      const g = [...f.sets.keys()].filter(k => !defs.has(k));
+      const g = [...f.sets.keys()].filter(k => !defs.has(k) && !/^g_|^\*.*\*$/i.test(k) && (setCount.get(k) || 0) < 2);
       if (g.length) add("info", f.line, "Hàm " + f.nm + ": biến chưa khai báo cục bộ (" + g.slice(0, 6).join(", ") + (g.length > 6 ? ", …" : "") + ") — có thể làm lệnh khác bị lẫn giá trị.");
     }
     return issues;
@@ -1844,19 +1849,25 @@
     list.style.display = open && iss.length ? "block" : "none";
   }
   let tmr = 0;
-  const schedule = () => { clearTimeout(tmr); tmr = setTimeout(render, 500); };
+  const idle = fn => (window.requestIdleCallback ? requestIdleCallback(fn, { timeout: 1500 }) : setTimeout(fn, 0));
+  const schedule = () => { clearTimeout(tmr); const big = $("code").value.length > 60000; tmr = setTimeout(() => idle(render), big ? 1500 : 600); };
   $("code").addEventListener("input", schedule);
   // Editor bị đổi bằng code (AI trả lời, ghép file) không phát sự kiện input → theo dõi giá trị
   let prevVal = $("code").value;
   setInterval(() => {
-    const v = $("code").value;
-    if (v === prevVal) return;
-    const before = defNames(prevVal), after = defNames(v);
-    const bigChange = Math.abs(v.length - prevVal.length) > 30 || before.size !== after.size;
-    if (bigChange && before.size >= 2 && !document.activeElement?.isSameNode($("code"))) {
-      lost = [...before].filter(n => !after.has(n));
-      if (lost.length > Math.max(3, before.size * 0.5)) lost = []; // đổi sang file khác hẳn: không coi là mất hàm
-    } else if (document.activeElement === $("code")) lost = lost.filter(n => !after.has(n));
+    const ta = $("code");
+    // Đang gõ trong Editor: để sự kiện input lo (có trễ), không quét lại ở đây cho khỏi lag
+    if (document.activeElement === ta) { prevVal = ta.value; return; }
+    const v = ta.value;
+    if (v.length === prevVal.length && v === prevVal) return;
+    const bigChange = Math.abs(v.length - prevVal.length) > 30;
+    if (bigChange) {
+      const before = defNames(prevVal), after = defNames(v);
+      if (before.size >= 2) {
+        lost = [...before].filter(n => !after.has(n));
+        if (lost.length > Math.max(3, before.size * 0.5)) lost = []; // đổi sang file khác hẳn: không coi là mất hàm
+      }
+    }
     prevVal = v;
     render();
     const nErr = lastIssues.filter(x => x.lv === "err").length;
