@@ -17,7 +17,10 @@ export interface Env {
   GLM_BASE_URL?: string;
   GLM_VISION_MODEL?: string;
   GLM_THINKING?: string;
-  GLM_STREAM?: string;          // "0" = tắt stream cho GLM        // "0" = tắt suy nghĩ của GLM
+  GLM_STREAM?: string;
+  MEMORY?: string;              // "0" = tắt tóm tắt tin cũ
+  MEMORY_PROVIDER?: string;     // nhà cung cấp dùng để tóm tắt (mặc định deepseek nếu có key)
+  MEMORY_TRIGGER_CHARS?: string; MEMORY_TRIGGER_MSGS?: string; MEMORY_KEEP_MSGS?: string;          // "0" = tắt stream cho GLM        // "0" = tắt suy nghĩ của GLM
   ANTHROPIC_API_KEY?: string;
   OPENAI_API_KEY?: string;
   OPENAI_MODEL?: string;
@@ -200,6 +203,64 @@ function stripFileBodies(content: string): string {
   });
   return out.trim();
 }
+
+// ---------- Trí nhớ hội thoại: tóm tắt tin cũ (giống cách Claude tự tóm tắt khi cuộc trò chuyện quá dài) ----------
+const MEMORY_PROMPT =
+  "Bạn là bộ nhớ của một trợ lý AutoLISP/HVAC. Hãy viết BẢN TÓM TẮT để một AI khác đọc vào là làm tiếp được ngay cuộc trò chuyện, không cần đọc lại tin cũ. " +
+  "Viết tiếng Việt, gạch đầu dòng ngắn, tối đa khoảng 30 dòng, theo các mục: " +
+  "1) Mục tiêu chung của người dùng. 2) Các yêu cầu và quyết định NGƯỜI DÙNG đã chốt (ghi rõ đó là ý người dùng; phân biệt với gợi ý của AI mà người dùng chưa đồng ý). " +
+  "3) Quy ước cụ thể: tên lệnh, tên hàm, tên block, layer, đơn vị, công thức, số liệu quan trọng. 4) Tình trạng code/file: đã sửa gì ở hàm nào, lỗi nào đã gặp và đã xử lý ra sao. " +
+  "5) Việc đang làm dở hoặc câu hỏi còn chờ trả lời. 6) Điều người dùng không thích hoặc dặn tránh. " +
+  "Không chép code dài (chỉ nêu tên hàm/lệnh), không bịa, không thêm lời khuyên mới. Nếu có BẢN TÓM TẮT CŨ thì gộp nó với các tin mới thành một bản duy nhất cập nhật.";
+const fp = (t: string) => { let h = 5381; for (let i = 0; i < t.length; i++) h = ((h << 5) + h + t.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + ":" + t.length; };
+async function ensureMemory(env: Env) {
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS conv_memory(conversation_id TEXT PRIMARY KEY, summary TEXT NOT NULL, covered_fp TEXT NOT NULL, covered_n INTEGER NOT NULL, updated_at TEXT NOT NULL)").run();
+}
+// Trả về { history rút gọn, memMsg (khối tóm tắt) , note } — chỉ kích hoạt khi lịch sử dài
+async function buildMemory(env: Env, conversationId: string, history: Msg[], preferProvider: string, signal?: AbortSignal):
+  Promise<{ history: Msg[]; memMsg: Msg | null; note: string }> {
+  const trigChars = num(env.MEMORY_TRIGGER_CHARS, 40000), trigMsgs = num(env.MEMORY_TRIGGER_MSGS, 16), keepN = num(env.MEMORY_KEEP_MSGS, 6);
+  const total = history.reduce((n, m) => n + String(m.content).length, 0);
+  if (env.MEMORY === "0" || !conversationId || (total <= trigChars && history.length <= trigMsgs) || history.length <= keepN) return { history, memMsg: null, note: "" };
+  let cut = history.length - keepN;
+  while (cut > 0 && history[cut].role !== "user") cut--; // phần giữ nguyên bắt đầu bằng tin của người dùng
+  if (cut <= 0) return { history, memMsg: null, note: "" };
+  const old = history.slice(0, cut), recent = history.slice(cut);
+  await ensureMemory(env);
+  const row: any = await env.DB.prepare("SELECT summary,covered_fp,covered_n FROM conv_memory WHERE conversation_id=?").bind(conversationId).first();
+  // Tìm tin cuối cùng mà bản tóm tắt cũ đã bao gồm
+  let coveredIdx = -1;
+  if (row) for (let i = old.length - 1; i >= 0; i--) if (fp(String(old[i].content)) === row.covered_fp) { coveredIdx = i; break; }
+  let summary: string = row && coveredIdx >= 0 ? row.summary : "";
+  const fresh = old.slice(coveredIdx + 1);
+  let note = "";
+  // Còn ít tin chưa tóm tắt → giữ nguyên chúng, chưa cần gọi AI tóm tắt lại (đỡ tốn)
+  if (summary && fresh.length < 6) {
+    note = "🧠 dùng bản tóm tắt " + (row.covered_n || 0) + " tin cũ";
+    return { history: [...fresh, ...recent], memMsg: memBlock(summary), note };
+  }
+  const body = (summary ? "BẢN TÓM TẮT CŨ:\n" + summary + "\n\n" : "") + "CÁC TIN CẦN TÓM TẮT THÊM:\n" +
+    fresh.map(m => (m.role === "user" ? "NGƯỜI DÙNG: " : "AI: ") + String(m.content).slice(0, 6000)).join("\n\n");
+  const order = [env.MEMORY_PROVIDER || "", "deepseek", preferProvider, "claude", "openai", "qwen", "glm"].filter((x, i, a) => x && a.indexOf(x) === i);
+  for (const pid of order) {
+    const pv = getProv(env, pid);
+    if (!pv || !isConfigured(pv)) continue;
+    try {
+      const r = await providerCall(env, pid, pid === preferProvider ? "" : "", [{ role: "system", content: MEMORY_PROMPT }, { role: "user", content: body }], signal, 4000);
+      const t = String(r.text || "").trim();
+      if (t.length < 40) continue;
+      const coveredN = (row && coveredIdx >= 0 ? Number(row.covered_n) || 0 : 0) + fresh.length;
+      await env.DB.prepare("INSERT INTO conv_memory(conversation_id,summary,covered_fp,covered_n,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(conversation_id) DO UPDATE SET summary=excluded.summary,covered_fp=excluded.covered_fp,covered_n=excluded.covered_n,updated_at=excluded.updated_at")
+        .bind(conversationId, t.slice(0, 8000), fp(String(old[old.length - 1].content)), coveredN, now()).run();
+      try { await recordUsage(env, pid, r.model, r.usage); } catch {}
+      return { history: recent, memMsg: memBlock(t), note: "🧠 vừa tóm tắt " + coveredN + " tin cũ (" + pv.label + ")" };
+    } catch (e: any) { if (signal?.aborted) throw e; }
+  }
+  // Không tóm tắt được → dùng bản cũ nếu có, không thì giữ lịch sử như trước
+  if (summary) return { history: [...fresh, ...recent], memMsg: memBlock(summary), note: "🧠 dùng bản tóm tắt cũ" };
+  return { history, memMsg: null, note: "" };
+}
+const memBlock = (summary: string): Msg => ({ role: "system", content: "[TÓM TẮT PHẦN ĐẦU CUỘC TRÒ CHUYỆN — các tin cũ đã được tóm tắt để gọn; coi đây là những gì đã trao đổi và đã chốt, làm tiếp dựa trên nó]\n" + summary });
 
 function trimHistory(h: Msg[], maxMsgs: number, maxChars: number): Msg[] {
   const recent = h.slice(-maxMsgs);
@@ -972,7 +1033,7 @@ async function providerCall(env: Env, provider: string, modelWanted: string, mes
 type ChatPlan = {
   provider: string; wantModel: string; conversationId: string; editFromMessageId: string; editIsFirst: boolean;
   userText: string; historyContent: string; receipts: any[]; persist: boolean; capTok: number;
-  requestedAt: string; title: string; messages: Msg[]; imagesMem: { name: string; mime: string; data: string }[];
+  requestedAt: string; title: string; messages: Msg[]; memNote?: string; imagesMem: { name: string; mime: string; data: string }[];
 };
 // v3.4.5: luu ban nen gon cac anh vua gui vao D1 sau khi tin nhan da duoc luu thanh cong
 async function saveChatImages(env: Env, conversationId: string, messageId: string, mem: { name: string; mime: string; data: string }[], stamp: string) {
@@ -1036,6 +1097,7 @@ function slimMessages(msgs: Msg[], stage: number): Msg[] {
     if (Array.isArray(m.content) && m.content.some((p: any) => typeof p?.text === "string" && p.text.startsWith("[KHỐI ẢNH"))) return;
     convIdx.push(i);
   });
+  if (stage === 0) return msgs.map(m => (Array.isArray(m.content) && m.content.some((p: any) => typeof p?.text === "string" && p.text.startsWith("[KHỐI ẢNH"))) ? null : textOnly(m)).filter(Boolean) as Msg[];
   const keepConv = new Set(convIdx.slice(-4));
   const out: Msg[] = [];
   msgs.forEach((m, i) => {
@@ -1054,7 +1116,7 @@ async function executeChat(env: Env, plan: ChatPlan, signal?: AbortSignal, isCan
   const { provider, conversationId, editFromMessageId, editIsFirst, userText, historyContent, receipts, persist } = plan;
   // Nhà cung cấp từ chối cả gói (vd Z.ai trả trang lỗi 405 khi hội thoại dài/có ảnh, hoặc 413/52x):
   // tự dọn gọn rồi gửi lại, người dùng không phải làm gì. Bậc 1: bỏ ảnh + chỉ giữ 4 tin gần nhất. Bậc 2: thêm bỏ khối tệp nếu đã có code Editor.
-  let result: any, slimNote = "";
+  let result: any, slimNote = "", usedProvider = provider;
   const retryable = (e: any) => /trang lỗi HTML|HTTP 4(05|13)|entity too large|error code: 52\d/i.test(String(e?.message || e));
   try {
     result = await providerCall(env, provider, plan.wantModel, plan.messages, signal, plan.capTok);
@@ -1069,11 +1131,27 @@ async function executeChat(env: Env, plan: ChatPlan, signal?: AbortSignal, isCan
         break;
       } catch (e2: any) { lastErr = e2; if (!retryable(e2) || signal?.aborted) throw e2; }
     }
-    if (!result) throw lastErr;
+    if (!result) {
+      // Vẫn bị từ chối dù đã rút gọn → chuyển lượt này sang nhà cung cấp khác đã có key, để người dùng làm tiếp được
+      const sizes = [plan.messages, ...[1, 2, 3].map(st => slimMessages(plan.messages, st))].map(ms => JSON.stringify(ms).length);
+      for (const alt of ["deepseek", "claude", "openai", "qwen", "glm"]) {
+        if (alt === provider) continue;
+        const ap = getProv(env, alt);
+        if (!ap || !isConfigured(ap)) continue;
+        try {
+          result = await providerCall(env, alt, "", slimMessages(plan.messages, 0), signal, plan.capTok);
+          usedProvider = alt;
+          slimNote = (getProv(env, provider)?.label || provider) + " từ chối cuộc trò chuyện này (đã thử 4 lần, gói " +
+            sizes.map(n => Math.round(n / 1000) + "k").join(" → ") + " ký tự) nên lượt này web tự chuyển sang " + ap.label + ".";
+          break;
+        } catch (e3: any) { if (signal?.aborted) throw e3; }
+      }
+      if (!result) throw new Error(String(lastErr?.message || lastErr) + " (đã thử 4 lần với gói " + sizes.map(n => Math.round(n / 1000) + "k").join(" → ") + " ký tự)");
+    }
   }
   if (isCanceled && await isCanceled()) throw new DOMException("Đã dừng.", "AbortError");
   const stamp = now();
-        await recordUsage(env,provider,result.model,result.usage);
+        await recordUsage(env,usedProvider,result.model,result.usage);
         // Doi chieu so token dau vao nha cung cap bao voi kich thuoc tep: neu qua thap, tep co the bi cat im lang.
         const sentChars = receipts.reduce((n,r)=>n+r.chars,0);
         const inTok = Number(result.usage?.input_tokens) || 0;
@@ -1123,9 +1201,9 @@ async function executeChat(env: Env, plan: ChatPlan, signal?: AbortSignal, isCan
             await env.DB.batch([update,saveUser,saveAssistant]);
             await saveChatImages(env,conversationId,userMessageId,plan.imagesMem,stamp);
           }
-          return {reply:result.text,model:result.model,usage:result.usage,truncated:result.truncated,persisted:true,messages:{user_id:userMessageId,assistant_id:assistantMessageId},usd_vnd:num(env.USD_VND,26000),files:receipts,file_warning:[fileWarning,slimNote].filter(Boolean).join(' · ')};
+          return {reply:result.text,model:result.model,usage:result.usage,truncated:result.truncated,persisted:true,messages:{user_id:userMessageId,assistant_id:assistantMessageId},usd_vnd:num(env.USD_VND,26000),files:receipts,file_warning:[fileWarning,slimNote].filter(Boolean).join(' · '),memory_note:plan.memNote||''};
         }
-        return {reply:result.text,model:result.model,usage:result.usage,truncated:result.truncated,persisted:false,messages:null,usd_vnd:num(env.USD_VND,26000),files:receipts,file_warning:[fileWarning,slimNote].filter(Boolean).join(' · ')};
+        return {reply:result.text,model:result.model,usage:result.usage,truncated:result.truncated,persisted:false,messages:null,usd_vnd:num(env.USD_VND,26000),files:receipts,file_warning:[fileWarning,slimNote].filter(Boolean).join(' · '),memory_note:plan.memNote||''};
 }
 
 async function enqueueJob(env: Env, plan: ChatPlan, requestId: string): Promise<Response> {
@@ -2130,13 +2208,15 @@ export default {
           ).bind(conversationId).all<{ name: string; mime: string; data: string }>();
           pastImages = (imgRows.results || []).reverse();
         }
-        const history = Array.isArray(body.history) ? trimHistory(body.history.slice(-40).map((m:any)=>({
+        const fullHistory = Array.isArray(body.history) ? trimHistory(body.history.slice(-40).map((m:any)=>({
           role: m.role === "assistant" ? "assistant" : "user",
           content: safeText(stripFileBodies(typeof m.content === "string" ? m.content : ""),30000)
         })), num(env.MAX_HISTORY_MSGS,30), num(env.MAX_HISTORY_CHARS,120000)) : [];
         const persist = body.persist !== false;
         if (!userText) return json({error:"Nội dung yêu cầu đang trống."},400);
         if (!conversationId) return json({error:"Thiếu mã hội thoại."},400);
+        const mem = await buildMemory(env, conversationId, fullHistory, provider, request.signal).catch(() => ({ history: fullHistory, memMsg: null as Msg | null, note: "" }));
+        const history = mem.history;
 
         const exists = await env.DB.prepare("SELECT id FROM conversations WHERE id=?")
           .bind(conversationId).first();
@@ -2199,12 +2279,14 @@ export default {
           requestedAt: now(),
           title: userText.replace(/\s+/g," ").slice(0,60) || "Yêu cầu",
           imagesMem: memImages,
+          memNote: mem.note,
           messages: [
           system,
           { role:"system", content:"Trong câu trả lời, hãy nêu ngắn gọn cách tiếp cận hoặc các bước chính để người dùng hiểu giải pháp. Chỉ cung cấp tóm tắt hữu ích, không trình bày suy nghĩ nội bộ chi tiết." },
           ...(lispRules ? [{ role:"system", content:"QUY TẮC LISP RIÊNG CỦA NGƯỜI DÙNG — luôn tuân theo khi viết hoặc sửa AutoLISP (nếu quy tắc mâu thuẫn với yêu cầu trong tin nhắn thì làm theo tin nhắn):\n" + lispRules }] : []),
           ...(fileSystemMsg ? [fileSystemMsg] : []),
           ...(imagesMsg ? [imagesMsg] : []),
+          ...(mem.memMsg ? [mem.memMsg] : []),
           ...history,
           ...(answerMode === "explain" ? [{ role:"system", grp:"dyn", content:EXPLAIN_RULES }] : (body.mode === "code" ? [{ role:"system", grp:"dyn", content:CODE_RULES }] : [])),
           ...(images.length ? [{ role:"system", grp:"dyn", content:IMAGE_MEMORY_RULES }] : []),
