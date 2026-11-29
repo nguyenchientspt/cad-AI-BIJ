@@ -1022,9 +1022,55 @@ async function sweepJobs(env: Env) {
   for (const r of rows.results || []) await expireIfStale(env, r);
 }
 
+function slimMessages(msgs: Msg[], stage: number): Msg[] {
+  const last = msgs[msgs.length - 1];
+  const isEditor = (m: Msg) => m.role === "user" && typeof m.content === "string" && m.content.startsWith("[CODE ĐANG MỞ TRONG EDITOR");
+  const hasEditor = msgs.some(isEditor);
+  const textOnly = (m: Msg): Msg => Array.isArray(m.content)
+    ? { ...m, content: m.content.filter((p: any) => p?.type === "text").map((p: any) => p.text).join("\n") || "(ảnh đã được lược bỏ)" }
+    : m;
+  // Vị trí các tin hội thoại (không phải system, không phải Editor, không phải câu hỏi cuối, không phải khối ảnh)
+  const convIdx: number[] = [];
+  msgs.forEach((m, i) => {
+    if (i === msgs.length - 1 || m.role === "system" || isEditor(m)) return;
+    if (Array.isArray(m.content) && m.content.some((p: any) => typeof p?.text === "string" && p.text.startsWith("[KHỐI ẢNH"))) return;
+    convIdx.push(i);
+  });
+  const keepConv = new Set(convIdx.slice(-4));
+  const out: Msg[] = [];
+  msgs.forEach((m, i) => {
+    if (i === msgs.length - 1) return;
+    if (m.role === "system") { if (m.grp === "file" && ((stage >= 2 && hasEditor) || stage >= 3)) return; out.push(m); return; }
+    if (isEditor(m)) { if (stage < 3) out.push(m); return; }
+    if (!keepConv.has(i)) return; // bỏ tin cũ và khối ảnh đã gửi
+    out.push(textOnly(m));
+  });
+  // Giữ thứ tự user/assistant xen kẽ: bỏ assistant đứng đầu nếu có
+  while (out.length && out[0].role === "assistant") out.shift();
+  out.push(textOnly(last));
+  return out;
+}
 async function executeChat(env: Env, plan: ChatPlan, signal?: AbortSignal, isCanceled?: () => Promise<boolean>): Promise<any> {
   const { provider, conversationId, editFromMessageId, editIsFirst, userText, historyContent, receipts, persist } = plan;
-  const result = await providerCall(env, provider, plan.wantModel, plan.messages, signal, plan.capTok);
+  // Nhà cung cấp từ chối cả gói (vd Z.ai trả trang lỗi 405 khi hội thoại dài/có ảnh, hoặc 413/52x):
+  // tự dọn gọn rồi gửi lại, người dùng không phải làm gì. Bậc 1: bỏ ảnh + chỉ giữ 4 tin gần nhất. Bậc 2: thêm bỏ khối tệp nếu đã có code Editor.
+  let result: any, slimNote = "";
+  const retryable = (e: any) => /trang lỗi HTML|HTTP 4(05|13)|entity too large|error code: 52\d/i.test(String(e?.message || e));
+  try {
+    result = await providerCall(env, provider, plan.wantModel, plan.messages, signal, plan.capTok);
+  } catch (e: any) {
+    if (!retryable(e) || signal?.aborted) throw e;
+    let lastErr = e;
+    for (const stage of [1, 2, 3]) {
+      try {
+        result = await providerCall(env, provider, plan.wantModel, slimMessages(plan.messages, stage), signal, plan.capTok);
+        slimNote = "Nhà cung cấp từ chối gói đầy đủ của cuộc trò chuyện này nên web đã tự rút gọn (" +
+          (stage === 1 ? "bỏ ảnh và tin nhắn cũ, chỉ giữ 4 tin gần nhất" : stage === 2 ? "bỏ ảnh, tin nhắn cũ và bản tệp cũ, chỉ giữ code đang mở trong Editor" : "chỉ gửi câu hỏi và 4 tin gần nhất, AI không thấy file lần này — nếu cần sửa code, hãy mở cuộc trò chuyện mới và đính kèm lại file") + ") rồi gửi lại.";
+        break;
+      } catch (e2: any) { lastErr = e2; if (!retryable(e2) || signal?.aborted) throw e2; }
+    }
+    if (!result) throw lastErr;
+  }
   if (isCanceled && await isCanceled()) throw new DOMException("Đã dừng.", "AbortError");
   const stamp = now();
         await recordUsage(env,provider,result.model,result.usage);
@@ -1077,9 +1123,9 @@ async function executeChat(env: Env, plan: ChatPlan, signal?: AbortSignal, isCan
             await env.DB.batch([update,saveUser,saveAssistant]);
             await saveChatImages(env,conversationId,userMessageId,plan.imagesMem,stamp);
           }
-          return {reply:result.text,model:result.model,usage:result.usage,truncated:result.truncated,persisted:true,messages:{user_id:userMessageId,assistant_id:assistantMessageId},usd_vnd:num(env.USD_VND,26000),files:receipts,file_warning:fileWarning};
+          return {reply:result.text,model:result.model,usage:result.usage,truncated:result.truncated,persisted:true,messages:{user_id:userMessageId,assistant_id:assistantMessageId},usd_vnd:num(env.USD_VND,26000),files:receipts,file_warning:[fileWarning,slimNote].filter(Boolean).join(' · ')};
         }
-        return {reply:result.text,model:result.model,usage:result.usage,truncated:result.truncated,persisted:false,messages:null,usd_vnd:num(env.USD_VND,26000),files:receipts,file_warning:fileWarning};
+        return {reply:result.text,model:result.model,usage:result.usage,truncated:result.truncated,persisted:false,messages:null,usd_vnd:num(env.USD_VND,26000),files:receipts,file_warning:[fileWarning,slimNote].filter(Boolean).join(' · ')};
 }
 
 async function enqueueJob(env: Env, plan: ChatPlan, requestId: string): Promise<Response> {
