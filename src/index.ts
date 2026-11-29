@@ -1372,7 +1372,10 @@ export default {
         if (!p) return json({ error: "Model không hợp lệ." }, 400);
         if (!isConfigured(p)) return json({ models: p.fallback, live: false });
         const live = await listModels(p);
-        return json({ models: live.length ? live : p.fallback, live: live.length > 0 });
+        // Gộp danh sách thật với danh sách dự phòng: model mới (vd glm-5.4 chỉ có trong Coding Plan) không nằm trong /models của nhà cung cấp
+        const extra = String((env as any)[(url.searchParams.get("provider") || "").toUpperCase() + "_EXTRA_MODELS"] || "").split(",").map(x => x.trim()).filter(Boolean);
+        const merged = [...new Set([...extra, ...p.fallback.filter(m => !live.length || /glm-5\.[4-9]/i.test(m)), ...live])];
+        return json({ models: live.length ? merged : [...new Set([...extra, ...p.fallback])], live: live.length > 0 });
       }
 
       if (path === "/api/limits" && request.method === "PUT") {
