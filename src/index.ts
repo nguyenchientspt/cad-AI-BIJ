@@ -16,7 +16,8 @@ export interface Env {
   GLM_MODEL?: string;
   GLM_BASE_URL?: string;
   GLM_VISION_MODEL?: string;
-  GLM_THINKING?: string;        // "0" = tắt suy nghĩ của GLM
+  GLM_THINKING?: string;
+  GLM_STREAM?: string;          // "0" = tắt stream cho GLM        // "0" = tắt suy nghĩ của GLM
   ANTHROPIC_API_KEY?: string;
   OPENAI_API_KEY?: string;
   OPENAI_MODEL?: string;
@@ -739,6 +740,32 @@ async function listModels(p: Prov): Promise<string[]> {
 // Model nhanh/rẻ: dùng mức suy nghĩ thấp (xem CLAUDE_EFFORT_FAST / DEEPSEEK_EFFORT_FAST)
 const isFastModel = (m: string) => /haiku|flash|luna|mini|nano/i.test(m || "");
 
+// Đọc luồng SSE kiểu OpenAI (chat/completions stream) rồi ghép lại thành một phản hồi như khi không stream
+async function readOpenAIStream(resp: Response) {
+  const reader = resp.body!.getReader(); const dec = new TextDecoder();
+  let buf = "", content = "", reasoning = "", finish: string | null = null, usage: any = null, model = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+      if (!line.startsWith("data:")) continue;
+      const d = line.slice(5).trim();
+      if (!d || d === "[DONE]") continue;
+      let j: any; try { j = JSON.parse(d); } catch { continue; }
+      if (j.error) return { error: j.error };
+      if (j.model) model = j.model;
+      if (j.usage) usage = j.usage;
+      const c = j.choices?.[0];
+      if (c?.delta?.content) content += c.delta.content;
+      if (c?.delta?.reasoning_content) reasoning += c.delta.reasoning_content;
+      if (c?.finish_reason) finish = c.finish_reason;
+    }
+  }
+  return { model, usage, choices: [{ message: { content, reasoning_content: reasoning }, finish_reason: finish }] };
+}
 async function providerCall(env: Env, provider: string, modelWanted: string, messages: Msg[], signal?: AbortSignal, capTok = 0) {
   const p = getProv(env, provider);
   if (!p) throw new Error("Model không hợp lệ.");
@@ -865,15 +892,22 @@ async function providerCall(env: Env, provider: string, modelWanted: string, mes
       if (dsThink) { body.thinking = { type: "enabled" }; body.reasoning_effort = String(isFastModel(model) ? env.DEEPSEEK_EFFORT_FAST || "low" : env.DEEPSEEK_EFFORT || "high"); }
       // GLM (5.x) mặc định suy nghĩ rất lâu: ở chế độ trả lời ngắn (có trần token) thì tắt suy nghĩ để khỏi bị cắt trắng
       if (provider === "glm" && (capTok > 0 || glmNoThink)) body.thinking = { type: "disabled" };
+      // GLM: dùng stream để giữ kết nối sống — model nghĩ lâu quá 100 giây thì Cloudflare phía Z.ai báo lỗi 524 nếu chờ trả một lần
+      const useStream = provider === "glm" && env.GLM_STREAM !== "0";
+      if (useStream) { body.stream = true; body.stream_options = { include_usage: true }; }
       resp = await fetch(p.base + "/chat/completions", {
         method: "POST",
         headers: { "Authorization": "Bearer " + p.key, "Content-Type": "application/json" },
         body: JSON.stringify(body),
         ...(signal ? { signal } : {})
       });
+      preParsed = null;
+      if (useStream && resp.ok && /event-stream/i.test(resp.headers.get("content-type") || "")) {
+        preParsed = await readOpenAIStream(resp);
+      }
       if (resp.ok && provider === "glm" && tries === 0 && !body.thinking) {
         // Suy nghĩ hết token mà chưa có chữ nào → gửi lại 1 lần, tắt suy nghĩ
-        const peekJ: any = await resp.clone().json().catch(() => null);
+        const peekJ: any = preParsed ?? await resp.clone().json().catch(() => null);
         const c0 = peekJ?.choices?.[0];
         if (c0 && !c0.message?.content && c0.finish_reason === "length") { glmNoThink = true; continue; }
       }
@@ -891,7 +925,12 @@ async function providerCall(env: Env, provider: string, modelWanted: string, mes
     try { data = JSON.parse(raw); } catch { data = { error: { message: raw.slice(0, 1000) } }; }
   }
   if (!resp.ok) {
-    const detail = data?.error?.message || data?.message || ("HTTP " + resp.status);
+    let detail = data?.error?.message || data?.message || ("HTTP " + resp.status);
+    if (/^\s*<(!doctype|html)/i.test(String(detail))) {
+      const ttl = (/<title>([^<]*)<\/title>/i.exec(String(detail)) || [])[1] || String(resp.status);
+      detail = "máy chủ " + p.label + " trả trang lỗi HTML (" + ttl + ") — thường do tường lửa của nhà cung cấp chặn yêu cầu quá lớn (file dài + ảnh) hoặc tạm thời quá tải. Thử gửi lại, bỏ bớt ảnh/tệp, hoặc mở cuộc trò chuyện mới";
+    }
+    if (/^error code: 52[0-9]/i.test(String(detail))) detail += " (nhà cung cấp xử lý quá lâu hoặc tạm lỗi — thử gửi lại)";
     const money = resp.status === 402 || /insufficient|balance|quota|credit|billing|exceeded/i.test(String(detail));
     const hasImg = messages.some(m => Array.isArray(m.content)) && /image|vision|media|content type|multimodal/i.test(String(detail));
     const badKey = resp.status === 401 || /invalid.*(api.?key|x-api-key)|authentication|unauthori[sz]ed/i.test(String(detail));
