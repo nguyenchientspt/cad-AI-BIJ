@@ -1955,10 +1955,12 @@ export default {
         // Tự chuyển model khi có ảnh mà model đang chọn chỉ đọc chữ (DeepSeek, GLM-5.x không có chữ V)
         let autoSwitchNote = "";
         {
-          const blind = provider === "deepseek" || (provider === "glm" && !/\dv\b|vision|-v\b|glm-5\.[4-9]/i.test(wantModel || env.GLM_MODEL || "glm-5.2"));
+          const blind = provider === "deepseek" || (provider === "glm" && !/\dv\b|vision|-v\b/i.test(wantModel || env.GLM_MODEL || "glm-5.2"));
           // Cuộc chat đã từng có ảnh (ảnh lưu trong D1) mà model GLM chữ-only → cũng dùng bản xem được ảnh
           let hadImages = false;
-          if (!images.length && provider === "glm" && blind && conversationId) {
+          // chỉ khi câu hỏi nhắc tới ảnh/hình — câu hỏi thường vẫn dùng model mạnh đang chọn (vd glm-5.4) để viết code tốt hơn
+          const asksImage = /ảnh(?! hưởng)|hình ảnh|trong hình|hinh anh|anh chup|screenshot|nhìn/i.test(userText);
+          if (!images.length && asksImage && provider === "glm" && blind && conversationId) {
             try {
               await ensureChatImages(env);
               const r = await env.DB.prepare("SELECT 1 AS x FROM chat_images WHERE conversation_id=? LIMIT 1").bind(conversationId).first();
@@ -2033,7 +2035,7 @@ export default {
         // v3.4.5: nap lai cac anh da gui truoc do trong hoi thoai (ban nen gon trong D1) — AI luon con nhin thay anh
         let pastImages: { name: string; mime: string; data: string }[] = [];
         // GLM-5.x là model chỉ-văn-bản: gửi image_url sẽ bị Z.ai báo "messages.content.type is invalid"
-        const textOnlyModel = provider === "glm" && !/\dv\b|vision|-v\b|glm-5\.[4-9]/i.test(wantModel || env.GLM_MODEL || "glm-5.2");
+        const textOnlyModel = provider === "glm" && !/\dv\b|vision|-v\b/i.test(wantModel || env.GLM_MODEL || "glm-5.2");
         const droppedImages = textOnlyModel && images.length > 0;
         if (textOnlyModel) images.length = 0;
         if (provider !== "deepseek" && !textOnlyModel) {
