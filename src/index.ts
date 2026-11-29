@@ -703,7 +703,7 @@ function getProv(env: Env, id: string): Prov | null {
   };
   if (id === "glm") return {
     kind: "openai", label: "GLM (Z.ai)", base: (env.GLM_BASE_URL || "https://api.z.ai/api/paas/v4").replace(/\/+$/, ""), key: env.GLM_API_KEY || "",
-    def: env.GLM_MODEL || "glm-5.2", fallback: ["glm-5.4", "glm-5.3", "glm-5.2", "glm-5.1"]
+    def: env.GLM_MODEL || "glm-5.2", fallback: ["glm-5.4", "glm-5.3", "glm-5v-turbo", "glm-5.2", "glm-5.1"]
   };
   if (id === "openai") return {
     kind: "openai", label: "ChatGPT (OpenAI)", base: (env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, ""), key: env.OPENAI_API_KEY || "",
@@ -1374,7 +1374,7 @@ export default {
         const live = await listModels(p);
         // Gộp danh sách thật với danh sách dự phòng: model mới (vd glm-5.4 chỉ có trong Coding Plan) không nằm trong /models của nhà cung cấp
         const extra = String((env as any)[(url.searchParams.get("provider") || "").toUpperCase() + "_EXTRA_MODELS"] || "").split(",").map(x => x.trim()).filter(Boolean);
-        const merged = [...new Set([...extra, ...p.fallback.filter(m => !live.length || /glm-5\.[4-9]/i.test(m)), ...live])];
+        const merged = [...new Set([...extra, ...p.fallback.filter(m => !live.length || /^glm-/i.test(m)), ...live])];
         return json({ models: live.length ? merged : [...new Set([...extra, ...p.fallback])], live: live.length > 0 });
       }
 
