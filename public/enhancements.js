@@ -199,7 +199,7 @@
     const d = decideAuto(txt, $("code").value, []);
     const nImg = document.querySelectorAll("#atts img").length;
     const pv = $("provider").value, mv = ($("model").value || "");
-    const blind = nImg && (pv === "deepseek" || (pv === "glm" && !/\dv\b|vision|-v\b|glm-5\.[4-9]/i.test(mv)));
+    const blind = nImg && (pv === "deepseek" || (pv === "glm" && !/\dv\b|vision|-v\b/i.test(mv)));
     autoInfo.textContent = "🤖 Tự chọn: " + MODE_LABEL[d.mode] + (d.sendEditor ? " · kèm code Editor (" + d.lines.toLocaleString("vi-VN") + " dòng)" : " · không gửi code Editor") + " — " + d.why +
       (blind ? " · 🖼 có ảnh: lượt này tự chuyển sang " + (pv === "glm" ? "glm-5v-turbo" : "Claude/ChatGPT") + " vì " + (mv || pv) + " không xem được ảnh" : "");
   }
@@ -1882,4 +1882,34 @@
     if (!errs.length) return;
     if (!confirm("Code còn " + errs.length + " lỗi:\n\n" + errs.slice(0, 6).map(x => "• " + (x.line ? "Dòng " + x.line + ": " : "") + x.msg).join("\n") + "\n\nVẫn tải file?")) { e.preventDefault(); e.stopImmediatePropagation(); }
   }, true);
+})();
+
+/* ===== v3.4.9: cột số dòng ảo — chỉ vẽ các dòng đang thấy (file 5.000+ dòng không làm lag khi gõ chat) ===== */
+(() => {
+  const g = document.getElementById("gutter"), c = document.getElementById("code");
+  if (!g || !c) return;
+  const inner = document.createElement("div");
+  inner.style.willChange = "transform";
+  g.textContent = ""; g.append(inner);
+  let nLines = 1, lh = 0, lastKey = "";
+  const countLines = s => { let n = 1, i = -1; while ((i = s.indexOf("\n", i + 1)) !== -1) n++; return n; };
+  function draw() {
+    if (!lh) lh = parseFloat(getComputedStyle(g).lineHeight) || 20.8;
+    const first = Math.max(0, Math.floor(c.scrollTop / lh) - 1);
+    const cnt = Math.ceil((c.clientHeight || 600) / lh) + 4;
+    const last = Math.min(nLines, first + cnt);
+    const key = first + ":" + last;
+    if (key !== lastKey) {
+      lastKey = key;
+      let s = ""; for (let i = first + 1; i <= last; i++) s += i + "\n";
+      inner.textContent = s;
+    }
+    inner.style.transform = "translateY(" + (first * lh - c.scrollTop) + "px)";
+    g.scrollTop = 0;
+  }
+  window.updateGutter = function () { nLines = countLines(c.value); lastKey = ""; draw(); };
+  c.addEventListener("scroll", () => requestAnimationFrame(draw), { passive: true });
+  window.addEventListener("resize", () => { lh = 0; lastKey = ""; draw(); });
+  new ResizeObserver(() => { lastKey = ""; draw(); }).observe(c);
+  window.updateGutter();
 })();
