@@ -199,7 +199,7 @@
     const d = decideAuto(txt, $("code").value, []);
     const nImg = document.querySelectorAll("#atts img").length;
     const pv = $("provider").value, mv = ($("model").value || "");
-    const blind = nImg && (pv === "deepseek" || (pv === "glm" && !/\dv\b|vision|-v\b/i.test(mv)));
+    const blind = nImg && (pv === "deepseek" || (pv === "glm" && !/\dv\b|vision|-v\b|glm-5\.[4-9]/i.test(mv)));
     autoInfo.textContent = "🤖 Tự chọn: " + MODE_LABEL[d.mode] + (d.sendEditor ? " · kèm code Editor (" + d.lines.toLocaleString("vi-VN") + " dòng)" : " · không gửi code Editor") + " — " + d.why +
       (blind ? " · 🖼 có ảnh: lượt này tự chuyển sang " + (pv === "glm" ? "glm-5v-turbo" : "Claude/ChatGPT") + " vì " + (mv || pv) + " không xem được ảnh" : "");
   }
