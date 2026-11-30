@@ -507,7 +507,7 @@ $('sideHide').onclick=()=>setLY({hideSide:true});$('hideCode').onclick=()=>setLY
 $('btnShowCode').onclick=()=>setLY({hideCode:!LY.hideCode});
 $('btnFocus').onclick=()=>{const on=!(LY.hideSide&&LY.hideCode);setLY({hideSide:on,hideCode:on})};
 applyLayout();
-const UI_VER='3.5.2';
+const UI_VER='3.5.3';
 async function checkVer(){const el=$('verStatus');try{const d=await api('/api/health');if(d.version===UI_VER){el.textContent='Phiên bản '+UI_VER+' · lịch sử D1, tệp Dropbox ✓';el.style.color='#65d6a2'}else{el.textContent='⚠ Giao diện '+UI_VER+' nhưng máy chủ'+(d.version?' là '+d.version:' CHƯA cập nhật');el.style.color='#ffb86b'}}catch{el.textContent='⚠ Chưa kết nối được máy chủ';el.style.color='#ffb86b'}}
 initProviders();loadUsage();checkVer();
 loadHistory().catch(e=>toast('Chưa kết nối server: '+e.message));
