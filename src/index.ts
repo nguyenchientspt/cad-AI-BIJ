@@ -15,6 +15,12 @@ export interface Env {
   GLM_API_KEY?: string;
   GLM_MODEL?: string;
   GLM_BASE_URL?: string;
+  GLM_VISION_MODEL?: string; ALLOW_EXPENSIVE_FALLBACK?: string; DEEPSEEK_BASE_URL?: string;
+  GLM_THINKING?: string;
+  GLM_STREAM?: string;
+  MEMORY?: string;              // "0" = tắt tóm tắt tin cũ
+  MEMORY_PROVIDER?: string;     // nhà cung cấp dùng để tóm tắt (mặc định deepseek nếu có key)
+  MEMORY_TRIGGER_CHARS?: string; MEMORY_TRIGGER_MSGS?: string; MEMORY_KEEP_MSGS?: string;          // "0" = tắt stream cho GLM        // "0" = tắt suy nghĩ của GLM
   ANTHROPIC_API_KEY?: string;
   OPENAI_API_KEY?: string;
   OPENAI_MODEL?: string;
@@ -45,7 +51,7 @@ export interface Env {
   USD_VND?: string;             // ty gia quy doi hien tren giao dien (mac dinh 26000 dong/USD)
   PRICES?: string;              // JSON gia USD/1 trieu token: {"model":{"in":x,"out":y}}
 }
-const APP_VERSION = "3.5.1";
+const APP_VERSION = "3.5.3";
 const CORS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: CORS });
 const now = () => new Date().toISOString();
@@ -141,11 +147,12 @@ const EXPLAIN_RULES =
 
 const CODE_RULES =
   "CHẾ ĐỘ VIẾT CODE — NGẮN GỌN, XÚC TÍCH (ưu tiên hơn các quy tắc định dạng ở trên: không dùng tiêu đề ##, không dùng bảng, không chia nhiều mục). " +
-  "Người dùng KHÔNG phải lập trình viên và không đọc code. Phần chữ chỉ gồm tối đa 3–5 gạch đầu dòng ngắn bằng lời đời thường: (1) thay đổi này giúp được gì, (2) cách dùng hoặc lệnh gõ trong AutoCAD nếu có, (3) vị trí dán/thay thế nếu là sửa file có sẵn, (4) một lưu ý quan trọng nhất nếu có. Không phân tích nguyên nhân kỹ thuật dài dòng, không liệt kê tên hàm/biến trong lời giải thích. " +
+  "LUẬT SỐ 1: người dùng không biết code nên TUYỆT ĐỐI không bảo họ tự tìm, tự xóa, tự dán hay tự sửa bất kỳ dòng nào (không viết kiểu \"tìm đoạn sau và thay bằng\", \"thêm vào danh sách biến\", \"dán trước dòng…\"). Web tự áp code: mọi thay đổi với file đã có (trong Editor hoặc tệp đã gửi trong cuộc trò chuyện) chỉ được đưa dưới dạng khối ```patch SEARCH/REPLACE hoặc (defun ...) nguyên vẹn; kể cả sửa 1 dòng, thêm biến cục bộ hay thêm nhánh cond cũng phải là một cặp SEARCH/REPLACE. Không bao giờ đưa khối ```lisp chứa đoạn lẻ (không phải defun trọn vẹn). " +
+  "Người dùng KHÔNG phải lập trình viên và không đọc code. Phần chữ chỉ gồm tối đa 3–5 gạch đầu dòng ngắn bằng lời đời thường: (1) thay đổi này giúp được gì, (2) cách dùng hoặc lệnh gõ trong AutoCAD nếu có, (3) một lưu ý quan trọng nhất nếu có. Không phân tích nguyên nhân kỹ thuật dài dòng, không liệt kê tên hàm/biến trong lời giải thích. " +
   "Sau phần chữ, đưa code trong đúng MỘT khối ```lisp. Nếu là chương trình mới thì đưa chương trình hoàn chỉnh; nếu là sửa file có sẵn thì chỉ đưa các hàm thay đổi hoặc thêm mới, trừ khi người dùng yêu cầu rõ cả file. " +
   "QUAN TRỌNG khi sửa file có sẵn: mỗi hàm thay đổi phải là NGUYÊN VẸN một biểu thức (defun TÊN ...) từ đầu tới dấu ngoặc đóng cuối, GIỮ ĐÚNG TÊN HÀM cũ, " +
   "không dùng \"...\" hay chú thích kiểu \"giữ nguyên phần còn lại\" bên trong hàm, không đưa đoạn lẻ nằm ngoài defun — web sẽ tự thay đúng hàm cùng tên vào file gốc và ghép thành file hoàn chỉnh. " +
-  "SỬA NHỎ TRONG HÀM DÀI (tiết kiệm token, ưu tiên hơn việc chép lại cả hàm): khi người dùng có gửi \"Code đang mở trong Editor\" và chỗ cần sửa nằm trong một hàm dài hơn khoảng 30 dòng, KHÔNG chép lại cả hàm; " +
+  "SỬA NHỎ TRONG HÀM DÀI (tiết kiệm token, ưu tiên hơn việc chép lại cả hàm): khi có code gốc (Editor hoặc tệp .lsp đã gửi) và chỗ cần sửa nằm trong một hàm dài hơn khoảng 30 dòng, KHÔNG chép lại cả hàm; " +
   "hãy đưa MỘT khối ```patch gồm một hay nhiều cặp theo đúng định dạng sau (mỗi cặp một chỗ sửa, dòng @@ là BẮT BUỘC):\n@@ hàm TÊN_HÀM: thay đoạn <mô tả ngắn đoạn cũ> bằng <mô tả ngắn đoạn mới>\n<<<<<<< SEARCH\n(chép Y NGUYÊN vài dòng gốc hiện có trong Editor, đủ để duy nhất, giữ nguyên thụt đầu dòng)\n=======\n(các dòng mới thay thế)\n>>>>>>> REPLACE\n" +
   "Dòng SEARCH phải khớp từng ký tự với code gốc, mỗi cặp chỉ chứa chỗ cần đổi cộng 1–2 dòng ngữ cảnh, các cặp không chồng lên nhau. Muốn thêm code thì SEARCH là dòng neo cạnh đó, REPLACE gồm dòng neo + code mới. " +
   "Ngoài khối patch, trong phần trả lời liệt kê ngắn từng chỗ sửa theo dạng \"Sửa 1 – hàm X: thay đoạn … bằng …, để …\" (không ghi số dòng, web tự tính số dòng thật). Hàm ngắn, hàm mới hoặc khi người dùng đòi cả file thì vẫn dùng (defun ...) nguyên vẹn như trên. Web sẽ tự áp các chỗ sửa vào Editor. " +
@@ -196,6 +203,68 @@ function stripFileBodies(content: string): string {
   });
   return out.trim();
 }
+
+// ---------- Trí nhớ hội thoại: tóm tắt tin cũ (giống cách Claude tự tóm tắt khi cuộc trò chuyện quá dài) ----------
+const MEMORY_PROMPT =
+  "Bạn là bộ nhớ của một trợ lý AutoLISP/HVAC. Hãy viết BẢN TÓM TẮT để một AI khác đọc vào là làm tiếp được ngay cuộc trò chuyện, không cần đọc lại tin cũ. " +
+  "Viết tiếng Việt, gạch đầu dòng ngắn, tối đa khoảng 30 dòng, theo các mục: " +
+  "1) Mục tiêu chung của người dùng. 2) Các yêu cầu và quyết định NGƯỜI DÙNG đã chốt (ghi rõ đó là ý người dùng; phân biệt với gợi ý của AI mà người dùng chưa đồng ý). " +
+  "3) Quy ước cụ thể: tên lệnh, tên hàm, tên block, layer, đơn vị, công thức, số liệu quan trọng. 4) Tình trạng code/file: đã sửa gì ở hàm nào, lỗi nào đã gặp và đã xử lý ra sao. " +
+  "5) Việc đang làm dở hoặc câu hỏi còn chờ trả lời. 6) Điều người dùng không thích hoặc dặn tránh. " +
+  "Không chép code dài (chỉ nêu tên hàm/lệnh), không bịa, không thêm lời khuyên mới. Nếu có BẢN TÓM TẮT CŨ thì gộp nó với các tin mới thành một bản duy nhất cập nhật.";
+const fp = (t: string) => { let h = 5381; for (let i = 0; i < t.length; i++) h = ((h << 5) + h + t.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + ":" + t.length; };
+async function ensureCodeVersions(env: Env) {
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS code_versions(id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT NOT NULL, msg_index INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL, code TEXT NOT NULL, changes TEXT NOT NULL DEFAULT '[]', lines INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)").run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_code_versions_conv ON code_versions(conversation_id,id)").run();
+}
+async function ensureMemory(env: Env) {
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS conv_memory(conversation_id TEXT PRIMARY KEY, summary TEXT NOT NULL, covered_fp TEXT NOT NULL, covered_n INTEGER NOT NULL, updated_at TEXT NOT NULL)").run();
+}
+// Trả về { history rút gọn, memMsg (khối tóm tắt) , note } — chỉ kích hoạt khi lịch sử dài
+async function buildMemory(env: Env, conversationId: string, history: Msg[], preferProvider: string, signal?: AbortSignal):
+  Promise<{ history: Msg[]; memMsg: Msg | null; note: string }> {
+  const trigChars = num(env.MEMORY_TRIGGER_CHARS, 40000), trigMsgs = num(env.MEMORY_TRIGGER_MSGS, 16), keepN = num(env.MEMORY_KEEP_MSGS, 6);
+  const total = history.reduce((n, m) => n + String(m.content).length, 0);
+  if (env.MEMORY === "0" || !conversationId || (total <= trigChars && history.length <= trigMsgs) || history.length <= keepN) return { history, memMsg: null, note: "" };
+  let cut = history.length - keepN;
+  while (cut > 0 && history[cut].role !== "user") cut--; // phần giữ nguyên bắt đầu bằng tin của người dùng
+  if (cut <= 0) return { history, memMsg: null, note: "" };
+  const old = history.slice(0, cut), recent = history.slice(cut);
+  await ensureMemory(env);
+  const row: any = await env.DB.prepare("SELECT summary,covered_fp,covered_n FROM conv_memory WHERE conversation_id=?").bind(conversationId).first();
+  // Tìm tin cuối cùng mà bản tóm tắt cũ đã bao gồm
+  let coveredIdx = -1;
+  if (row) for (let i = old.length - 1; i >= 0; i--) if (fp(String(old[i].content)) === row.covered_fp) { coveredIdx = i; break; }
+  let summary: string = row && coveredIdx >= 0 ? row.summary : "";
+  const fresh = old.slice(coveredIdx + 1);
+  let note = "";
+  // Còn ít tin chưa tóm tắt → giữ nguyên chúng, chưa cần gọi AI tóm tắt lại (đỡ tốn)
+  if (summary && fresh.length < 6) {
+    note = "🧠 dùng bản tóm tắt " + (row.covered_n || 0) + " tin cũ";
+    return { history: [...fresh, ...recent], memMsg: memBlock(summary), note };
+  }
+  const body = (summary ? "BẢN TÓM TẮT CŨ:\n" + summary + "\n\n" : "") + "CÁC TIN CẦN TÓM TẮT THÊM:\n" +
+    fresh.map(m => (m.role === "user" ? "NGƯỜI DÙNG: " : "AI: ") + String(m.content).slice(0, 6000)).join("\n\n");
+  const order = [env.MEMORY_PROVIDER || "", "deepseek", "glm", "qwen", ...(env.ALLOW_EXPENSIVE_FALLBACK === "1" ? [preferProvider, "openai", "claude"] : [])].filter((x, i, a) => x && a.indexOf(x) === i);
+  for (const pid of order) {
+    const pv = getProv(env, pid);
+    if (!pv || !isConfigured(pv)) continue;
+    try {
+      const r = await providerCall(env, pid, pid === preferProvider ? "" : "", [{ role: "system", content: MEMORY_PROMPT }, { role: "user", content: body }], signal, 4000);
+      const t = String(r.text || "").trim();
+      if (t.length < 40) continue;
+      const coveredN = (row && coveredIdx >= 0 ? Number(row.covered_n) || 0 : 0) + fresh.length;
+      await env.DB.prepare("INSERT INTO conv_memory(conversation_id,summary,covered_fp,covered_n,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(conversation_id) DO UPDATE SET summary=excluded.summary,covered_fp=excluded.covered_fp,covered_n=excluded.covered_n,updated_at=excluded.updated_at")
+        .bind(conversationId, t.slice(0, 8000), fp(String(old[old.length - 1].content)), coveredN, now()).run();
+      try { await recordUsage(env, pid, r.model, r.usage); } catch {}
+      return { history: recent, memMsg: memBlock(t), note: "🧠 vừa tóm tắt " + coveredN + " tin cũ (" + pv.label + ")" };
+    } catch (e: any) { if (signal?.aborted) throw e; }
+  }
+  // Không tóm tắt được → dùng bản cũ nếu có, không thì giữ lịch sử như trước
+  if (summary) return { history: [...fresh, ...recent], memMsg: memBlock(summary), note: "🧠 dùng bản tóm tắt cũ" };
+  return { history, memMsg: null, note: "" };
+}
+const memBlock = (summary: string): Msg => ({ role: "system", content: "[TÓM TẮT PHẦN ĐẦU CUỘC TRÒ CHUYỆN — các tin cũ đã được tóm tắt để gọn; coi đây là những gì đã trao đổi và đã chốt, làm tiếp dựa trên nó]\n" + summary });
 
 function trimHistory(h: Msg[], maxMsgs: number, maxChars: number): Msg[] {
   const recent = h.slice(-maxMsgs);
@@ -554,15 +623,21 @@ async function dropboxDownload(token: string, path: string) {
   return response;
 }
 async function dropboxUpload(token: string, path: string, contents: BodyInit) {
-  const response = await fetch("https://content.dropboxapi.com/2/files/upload",{
-    method:"POST",
-    headers:{
-      "authorization":"Bearer "+token,
-      "content-type":"application/octet-stream",
-      "Dropbox-API-Arg":dbxArg({path,mode:"overwrite",autorename:false,mute:true})
-    },
-    body:contents
-  });
+  // Lỗi 5xx/429 (vd 520 của Cloudflare) thường chỉ là nhất thời → thử lại tối đa 3 lần
+  let response!: Response;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    response = await fetch("https://content.dropboxapi.com/2/files/upload",{
+      method:"POST",
+      headers:{
+        "authorization":"Bearer "+token,
+        "content-type":"application/octet-stream",
+        "Dropbox-API-Arg":dbxArg({path,mode:"overwrite",autorename:false,mute:true})
+      },
+      body:contents
+    });
+    if (response.ok || !(response.status >= 500 || response.status === 429)) break;
+    await new Promise(r => setTimeout(r, 700 * (attempt + 1)));
+  }
   if (!response.ok) {
     const detail = await response.text().catch(() => "");
     throw new Error("Không lưu được Dropbox "+path+": "+safeText(detail || response.statusText,240));
@@ -687,7 +762,7 @@ async function deleteConversationAttachments(env: Env, conversationId: string) {
 
 function getProv(env: Env, id: string): Prov | null {
   if (id === "deepseek") return {
-    kind: "openai", label: "DeepSeek", base: "https://api.deepseek.com", key: env.DEEPSEEK_API_KEY || "",
+    kind: "openai", label: "DeepSeek", base: (env.DEEPSEEK_BASE_URL || "https://api.deepseek.com").replace(/\/+$/, ""), key: env.DEEPSEEK_API_KEY || "",
     def: env.DEEPSEEK_MODEL || "deepseek-flash", fallback: ["deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro"]
   };
   if (id === "qwen") return {
@@ -696,7 +771,7 @@ function getProv(env: Env, id: string): Prov | null {
   };
   if (id === "glm") return {
     kind: "openai", label: "GLM (Z.ai)", base: (env.GLM_BASE_URL || "https://api.z.ai/api/paas/v4").replace(/\/+$/, ""), key: env.GLM_API_KEY || "",
-    def: env.GLM_MODEL || "glm-5.2", fallback: ["glm-5.3", "glm-5.2", "glm-5.1"]
+    def: env.GLM_MODEL || "glm-5.2", fallback: ["glm-5.4", "glm-5.3", "glm-5v-turbo", "glm-5.2", "glm-5.1"]
   };
   if (id === "openai") return {
     kind: "openai", label: "ChatGPT (OpenAI)", base: (env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, ""), key: env.OPENAI_API_KEY || "",
@@ -730,6 +805,32 @@ async function listModels(p: Prov): Promise<string[]> {
 // Model nhanh/rẻ: dùng mức suy nghĩ thấp (xem CLAUDE_EFFORT_FAST / DEEPSEEK_EFFORT_FAST)
 const isFastModel = (m: string) => /haiku|flash|luna|mini|nano/i.test(m || "");
 
+// Đọc luồng SSE kiểu OpenAI (chat/completions stream) rồi ghép lại thành một phản hồi như khi không stream
+async function readOpenAIStream(resp: Response) {
+  const reader = resp.body!.getReader(); const dec = new TextDecoder();
+  let buf = "", content = "", reasoning = "", finish: string | null = null, usage: any = null, model = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+      if (!line.startsWith("data:")) continue;
+      const d = line.slice(5).trim();
+      if (!d || d === "[DONE]") continue;
+      let j: any; try { j = JSON.parse(d); } catch { continue; }
+      if (j.error) return { error: j.error };
+      if (j.model) model = j.model;
+      if (j.usage) usage = j.usage;
+      const c = j.choices?.[0];
+      if (c?.delta?.content) content += c.delta.content;
+      if (c?.delta?.reasoning_content) reasoning += c.delta.reasoning_content;
+      if (c?.finish_reason) finish = c.finish_reason;
+    }
+  }
+  return { model, usage, choices: [{ message: { content, reasoning_content: reasoning }, finish_reason: finish }] };
+}
 async function providerCall(env: Env, provider: string, modelWanted: string, messages: Msg[], signal?: AbortSignal, capTok = 0) {
   const p = getProv(env, provider);
   if (!p) throw new Error("Model không hợp lệ.");
@@ -850,15 +951,31 @@ async function providerCall(env: Env, provider: string, modelWanted: string, mes
   } else {
     // v3.5.0: DeepSeek bật chế độ suy nghĩ (thinking) trừ chế độ Giải thích; lỗi tham số thì gửi lại không suy nghĩ.
     let dsThink = provider === "deepseek" && env.DEEPSEEK_THINKING !== "0" && capTok === 0;
+    let glmNoThink = env.GLM_THINKING === "0";
     for (let tries = 0; ; tries++) {
       const body: any = { model, messages: messages.map(({ grp, ...m }) => m), stream: false, ...(maxTok ? (p.base.includes("api.openai.com") ? { max_completion_tokens: maxTok } : { max_tokens: maxTok }) : {}) };
       if (dsThink) { body.thinking = { type: "enabled" }; body.reasoning_effort = String(isFastModel(model) ? env.DEEPSEEK_EFFORT_FAST || "low" : env.DEEPSEEK_EFFORT || "high"); }
+      // GLM (5.x) mặc định suy nghĩ rất lâu: ở chế độ trả lời ngắn (có trần token) thì tắt suy nghĩ để khỏi bị cắt trắng
+      if (provider === "glm" && (capTok > 0 || glmNoThink)) body.thinking = { type: "disabled" };
+      // GLM: dùng stream để giữ kết nối sống — model nghĩ lâu quá 100 giây thì Cloudflare phía Z.ai báo lỗi 524 nếu chờ trả một lần
+      const useStream = provider === "glm" && env.GLM_STREAM !== "0";
+      if (useStream) { body.stream = true; body.stream_options = { include_usage: true }; }
       resp = await fetch(p.base + "/chat/completions", {
         method: "POST",
         headers: { "Authorization": "Bearer " + p.key, "Content-Type": "application/json" },
         body: JSON.stringify(body),
         ...(signal ? { signal } : {})
       });
+      preParsed = null;
+      if (useStream && resp.ok && /event-stream/i.test(resp.headers.get("content-type") || "")) {
+        preParsed = await readOpenAIStream(resp);
+      }
+      if (resp.ok && provider === "glm" && tries === 0 && !body.thinking) {
+        // Suy nghĩ hết token mà chưa có chữ nào → gửi lại 1 lần, tắt suy nghĩ
+        const peekJ: any = preParsed ?? await resp.clone().json().catch(() => null);
+        const c0 = peekJ?.choices?.[0];
+        if (c0 && !c0.message?.content && c0.finish_reason === "length") { glmNoThink = true; continue; }
+      }
       if (resp.ok || resp.status !== 400 || !dsThink || tries > 0) break;
       const peek = await resp.clone().text();
       if (!/thinking|reasoning/i.test(peek)) break;
@@ -873,7 +990,12 @@ async function providerCall(env: Env, provider: string, modelWanted: string, mes
     try { data = JSON.parse(raw); } catch { data = { error: { message: raw.slice(0, 1000) } }; }
   }
   if (!resp.ok) {
-    const detail = data?.error?.message || data?.message || ("HTTP " + resp.status);
+    let detail = data?.error?.message || data?.message || ("HTTP " + resp.status);
+    if (/^\s*<(!doctype|html)/i.test(String(detail))) {
+      const ttl = (/<title>([^<]*)<\/title>/i.exec(String(detail)) || [])[1] || String(resp.status);
+      detail = "máy chủ " + p.label + " trả trang lỗi HTML (" + ttl + ") — thường do tường lửa của nhà cung cấp chặn yêu cầu quá lớn (file dài + ảnh) hoặc tạm thời quá tải. Thử gửi lại, bỏ bớt ảnh/tệp, hoặc mở cuộc trò chuyện mới";
+    }
+    if (/^error code: 52[0-9]/i.test(String(detail))) detail += " (nhà cung cấp xử lý quá lâu hoặc tạm lỗi — thử gửi lại)";
     const money = resp.status === 402 || /insufficient|balance|quota|credit|billing|exceeded/i.test(String(detail));
     const hasImg = messages.some(m => Array.isArray(m.content)) && /image|vision|media|content type|multimodal/i.test(String(detail));
     const badKey = resp.status === 401 || /invalid.*(api.?key|x-api-key)|authentication|unauthori[sz]ed/i.test(String(detail));
@@ -915,7 +1037,7 @@ async function providerCall(env: Env, provider: string, modelWanted: string, mes
 type ChatPlan = {
   provider: string; wantModel: string; conversationId: string; editFromMessageId: string; editIsFirst: boolean;
   userText: string; historyContent: string; receipts: any[]; persist: boolean; capTok: number;
-  requestedAt: string; title: string; messages: Msg[]; imagesMem: { name: string; mime: string; data: string }[];
+  requestedAt: string; title: string; messages: Msg[]; memNote?: string; imagesMem: { name: string; mime: string; data: string }[];
 };
 // v3.4.5: luu ban nen gon cac anh vua gui vao D1 sau khi tin nhan da duoc luu thanh cong
 async function saveChatImages(env: Env, conversationId: string, messageId: string, mem: { name: string; mime: string; data: string }[], stamp: string) {
@@ -965,12 +1087,75 @@ async function sweepJobs(env: Env) {
   for (const r of rows.results || []) await expireIfStale(env, r);
 }
 
+function slimMessages(msgs: Msg[], stage: number): Msg[] {
+  const last = msgs[msgs.length - 1];
+  const isEditor = (m: Msg) => m.role === "user" && typeof m.content === "string" && m.content.startsWith("[CODE ĐANG MỞ TRONG EDITOR");
+  const hasEditor = msgs.some(isEditor);
+  const textOnly = (m: Msg): Msg => Array.isArray(m.content)
+    ? { ...m, content: m.content.filter((p: any) => p?.type === "text").map((p: any) => p.text).join("\n") || "(ảnh đã được lược bỏ)" }
+    : m;
+  // Vị trí các tin hội thoại (không phải system, không phải Editor, không phải câu hỏi cuối, không phải khối ảnh)
+  const convIdx: number[] = [];
+  msgs.forEach((m, i) => {
+    if (i === msgs.length - 1 || m.role === "system" || isEditor(m)) return;
+    if (Array.isArray(m.content) && m.content.some((p: any) => typeof p?.text === "string" && p.text.startsWith("[KHỐI ẢNH"))) return;
+    convIdx.push(i);
+  });
+  if (stage === 0) return msgs.map(m => (Array.isArray(m.content) && m.content.some((p: any) => typeof p?.text === "string" && p.text.startsWith("[KHỐI ẢNH"))) ? null : textOnly(m)).filter(Boolean) as Msg[];
+  const keepConv = new Set(convIdx.slice(-4));
+  const out: Msg[] = [];
+  msgs.forEach((m, i) => {
+    if (i === msgs.length - 1) return;
+    if (m.role === "system") { if (m.grp === "file" && ((stage >= 2 && hasEditor) || stage >= 3)) return; out.push(m); return; }
+    if (isEditor(m)) { if (stage < 3) out.push(m); return; }
+    if (!keepConv.has(i)) return; // bỏ tin cũ và khối ảnh đã gửi
+    out.push(textOnly(m));
+  });
+  // Giữ thứ tự user/assistant xen kẽ: bỏ assistant đứng đầu nếu có
+  while (out.length && out[0].role === "assistant") out.shift();
+  out.push(textOnly(last));
+  return out;
+}
 async function executeChat(env: Env, plan: ChatPlan, signal?: AbortSignal, isCanceled?: () => Promise<boolean>): Promise<any> {
   const { provider, conversationId, editFromMessageId, editIsFirst, userText, historyContent, receipts, persist } = plan;
-  const result = await providerCall(env, provider, plan.wantModel, plan.messages, signal, plan.capTok);
+  // Nhà cung cấp từ chối cả gói (vd Z.ai trả trang lỗi 405 khi hội thoại dài/có ảnh, hoặc 413/52x):
+  // tự dọn gọn rồi gửi lại, người dùng không phải làm gì. Bậc 1: bỏ ảnh + chỉ giữ 4 tin gần nhất. Bậc 2: thêm bỏ khối tệp nếu đã có code Editor.
+  let result: any, slimNote = "", usedProvider = provider;
+  const retryable = (e: any) => /trang lỗi HTML|HTTP 4(05|13)|entity too large|error code: 52\d/i.test(String(e?.message || e));
+  try {
+    result = await providerCall(env, provider, plan.wantModel, plan.messages, signal, plan.capTok);
+  } catch (e: any) {
+    if (!retryable(e) || signal?.aborted) throw e;
+    let lastErr = e;
+    for (const stage of [1, 2, 3]) {
+      try {
+        result = await providerCall(env, provider, plan.wantModel, slimMessages(plan.messages, stage), signal, plan.capTok);
+        slimNote = "Nhà cung cấp từ chối gói đầy đủ của cuộc trò chuyện này nên web đã tự rút gọn (" +
+          (stage === 1 ? "bỏ ảnh và tin nhắn cũ, chỉ giữ 4 tin gần nhất" : stage === 2 ? "bỏ ảnh, tin nhắn cũ và bản tệp cũ, chỉ giữ code đang mở trong Editor" : "chỉ gửi câu hỏi và 4 tin gần nhất, AI không thấy file lần này — nếu cần sửa code, hãy mở cuộc trò chuyện mới và đính kèm lại file") + ") rồi gửi lại.";
+        break;
+      } catch (e2: any) { lastErr = e2; if (!retryable(e2) || signal?.aborted) throw e2; }
+    }
+    if (!result) {
+      // Vẫn bị từ chối dù đã rút gọn → chuyển lượt này sang nhà cung cấp khác đã có key, để người dùng làm tiếp được
+      const sizes = [plan.messages, ...[1, 2, 3].map(st => slimMessages(plan.messages, st))].map(ms => JSON.stringify(ms).length);
+      for (const alt of ["deepseek", "glm", "qwen", ...(env.ALLOW_EXPENSIVE_FALLBACK === "1" ? ["openai", "claude"] : [])]) {
+        if (alt === provider) continue;
+        const ap = getProv(env, alt);
+        if (!ap || !isConfigured(ap)) continue;
+        try {
+          result = await providerCall(env, alt, "", slimMessages(plan.messages, 0), signal, plan.capTok);
+          usedProvider = alt;
+          slimNote = (getProv(env, provider)?.label || provider) + " từ chối cuộc trò chuyện này (đã thử 4 lần, gói " +
+            sizes.map(n => Math.round(n / 1000) + "k").join(" → ") + " ký tự) nên lượt này web tự chuyển sang " + ap.label + ".";
+          break;
+        } catch (e3: any) { if (signal?.aborted) throw e3; }
+      }
+      if (!result) throw new Error(String(lastErr?.message || lastErr) + " (đã thử 4 lần với gói " + sizes.map(n => Math.round(n / 1000) + "k").join(" → ") + " ký tự)");
+    }
+  }
   if (isCanceled && await isCanceled()) throw new DOMException("Đã dừng.", "AbortError");
   const stamp = now();
-        await recordUsage(env,provider,result.model,result.usage);
+        await recordUsage(env,usedProvider,result.model,result.usage);
         // Doi chieu so token dau vao nha cung cap bao voi kich thuoc tep: neu qua thap, tep co the bi cat im lang.
         const sentChars = receipts.reduce((n,r)=>n+r.chars,0);
         const inTok = Number(result.usage?.input_tokens) || 0;
@@ -1020,9 +1205,9 @@ async function executeChat(env: Env, plan: ChatPlan, signal?: AbortSignal, isCan
             await env.DB.batch([update,saveUser,saveAssistant]);
             await saveChatImages(env,conversationId,userMessageId,plan.imagesMem,stamp);
           }
-          return {reply:result.text,model:result.model,usage:result.usage,truncated:result.truncated,persisted:true,messages:{user_id:userMessageId,assistant_id:assistantMessageId},usd_vnd:num(env.USD_VND,26000),files:receipts,file_warning:fileWarning};
+          return {reply:result.text,model:result.model,usage:result.usage,truncated:result.truncated,persisted:true,messages:{user_id:userMessageId,assistant_id:assistantMessageId},usd_vnd:num(env.USD_VND,26000),files:receipts,file_warning:[fileWarning,slimNote].filter(Boolean).join(' · '),memory_note:plan.memNote||''};
         }
-        return {reply:result.text,model:result.model,usage:result.usage,truncated:result.truncated,persisted:false,messages:null,usd_vnd:num(env.USD_VND,26000),files:receipts,file_warning:fileWarning};
+        return {reply:result.text,model:result.model,usage:result.usage,truncated:result.truncated,persisted:false,messages:null,usd_vnd:num(env.USD_VND,26000),files:receipts,file_warning:[fileWarning,slimNote].filter(Boolean).join(' · '),memory_note:plan.memNote||''};
 }
 
 async function enqueueJob(env: Env, plan: ChatPlan, requestId: string): Promise<Response> {
@@ -1365,7 +1550,10 @@ export default {
         if (!p) return json({ error: "Model không hợp lệ." }, 400);
         if (!isConfigured(p)) return json({ models: p.fallback, live: false });
         const live = await listModels(p);
-        return json({ models: live.length ? live : p.fallback, live: live.length > 0 });
+        // Gộp danh sách thật với danh sách dự phòng: model mới (vd glm-5.4 chỉ có trong Coding Plan) không nằm trong /models của nhà cung cấp
+        const extra = String((env as any)[(url.searchParams.get("provider") || "").toUpperCase() + "_EXTRA_MODELS"] || "").split(",").map(x => x.trim()).filter(Boolean);
+        const merged = [...new Set([...extra, ...p.fallback.filter(m => !live.length || /^glm-/i.test(m)), ...live])];
+        return json({ models: live.length ? merged : [...new Set([...extra, ...p.fallback])], live: live.length > 0 });
       }
 
       if (path === "/api/limits" && request.method === "PUT") {
@@ -1674,9 +1862,44 @@ export default {
         await deleteConversationAttachments(env,historyId);
         await ensureChatImages(env);
         await env.DB.prepare("DELETE FROM chat_images WHERE conversation_id=?").bind(historyId).run();
+        try { await ensureCodeVersions(env); await env.DB.prepare("DELETE FROM code_versions WHERE conversation_id=?").bind(historyId).run(); } catch {}
         await env.DB.prepare("DELETE FROM messages WHERE conversation_id=?").bind(historyId).run();
         await env.DB.prepare("DELETE FROM conversations WHERE id=?").bind(historyId).run();
         return json({ok:true});
+      }
+
+      // ---------- Các bản code của Editor theo từng cuộc trò chuyện (mở lại không mất bản cuối) ----------
+      if (path === "/api/code-versions" && request.method === "GET") {
+        await ensureCodeVersions(env);
+        const cid = safeText(url.searchParams.get("conversationId"), 80);
+        if (!cid) return json({ versions: [] });
+        const rows = await env.DB.prepare(
+          "SELECT id,msg_index,name,changes,lines,LENGTH(code) AS chars,created_at FROM code_versions WHERE conversation_id=? ORDER BY id ASC"
+        ).bind(cid).all();
+        return json({ versions: rows.results || [] });
+      }
+      if (path.startsWith("/api/code-versions/") && request.method === "GET") {
+        await ensureCodeVersions(env);
+        const vid = Number(path.split("/").pop());
+        const row = await env.DB.prepare("SELECT id,conversation_id,msg_index,name,code,changes,lines,created_at FROM code_versions WHERE id=?").bind(vid).first();
+        if (!row) return json({ error: "Không tìm thấy bản code." }, 404);
+        return json(row);
+      }
+      if (path === "/api/code-versions" && request.method === "POST") {
+        await ensureCodeVersions(env);
+        const body: any = await request.json().catch(() => ({}));
+        const cid = safeText(body?.conversationId, 80);
+        const code = typeof body?.code === "string" ? body.code : "";
+        if (!cid || !code.trim()) return json({ error: "Thiếu cuộc trò chuyện hoặc code." }, 400);
+        if (code.length > 900000) return json({ error: "Code quá lớn để lưu bản (giới hạn 900.000 ký tự)." }, 413);
+        const last: any = await env.DB.prepare("SELECT id,code FROM code_versions WHERE conversation_id=? ORDER BY id DESC LIMIT 1").bind(cid).first();
+        if (last && last.code === code) return json({ id: last.id, same: true });
+        const r = await env.DB.prepare("INSERT INTO code_versions(conversation_id,msg_index,name,code,changes,lines,created_at) VALUES(?,?,?,?,?,?,?)")
+          .bind(cid, Number(body?.msgIndex) || 0, safeText(body?.name, 180) || "code.lsp", code, safeText(JSON.stringify(body?.changes || []), 4000),
+            code.split("\n").length, now()).run();
+        // Mỗi cuộc giữ 25 bản gần nhất
+        await env.DB.prepare("DELETE FROM code_versions WHERE conversation_id=? AND id NOT IN (SELECT id FROM code_versions WHERE conversation_id=? ORDER BY id DESC LIMIT 25)").bind(cid, cid).run();
+        return json({ id: r.meta?.last_row_id || 0 }, 201);
       }
 
       // ---------- Ghi chu nhanh (luu tren Cloudflare D1) ----------
@@ -1881,9 +2104,10 @@ export default {
 
       if (path === "/api/chat" && request.method === "POST") {
         const body:any = await request.json();
-        const provider = safeText(body.provider, 20);
+        let provider = safeText(body.provider, 20);
         if (!PROVIDER_IDS.includes(provider)) return json({ error: "Model không hợp lệ." }, 400);
-        const wantModel = safeText(body.model, 100).trim();
+        let wantModel = safeText(body.model, 100).trim();
+        const lispRules = safeText(body.lispRules, 4000).trim();
         const answerMode = body.mode === "explain" ? "explain" : "code";
         const conversationId = safeText(body.conversationId,50);
         const editFromMessageId = safeText(body.editFromMessageId, 50);
@@ -1930,8 +2154,33 @@ export default {
           }
           if (total > 20000000) return json({error:"Tổng dung lượng ảnh quá lớn. Hãy gửi ít ảnh hơn."},413);
         }
-        if (images.length && provider === "deepseek")
-          return json({error:"Model DeepSeek đang chọn không được xác nhận hỗ trợ ảnh. Để tránh AI đoán nội dung, ảnh chưa được gửi. Hãy chuyển sang Claude hoặc ChatGPT (OpenAI), rồi gửi lại."},400);
+        // Tự chuyển model khi có ảnh mà model đang chọn chỉ đọc chữ (DeepSeek, GLM-5.x không có chữ V)
+        let autoSwitchNote = "";
+        {
+          const blind = provider === "deepseek" || (provider === "glm" && !/\dv\b|vision|-v\b/i.test(wantModel || env.GLM_MODEL || "glm-5.2"));
+          // Cuộc chat đã từng có ảnh (ảnh lưu trong D1) mà model GLM chữ-only → cũng dùng bản xem được ảnh
+          let hadImages = false;
+          // chỉ khi câu hỏi nhắc tới ảnh/hình — câu hỏi thường vẫn dùng model mạnh đang chọn (vd glm-5.4) để viết code tốt hơn
+          const asksImage = /ảnh(?! hưởng)|hình ảnh|trong hình|hinh anh|anh chup|screenshot|nhìn/i.test(userText);
+          if (!images.length && asksImage && provider === "glm" && blind && conversationId) {
+            try {
+              await ensureChatImages(env);
+              const r = await env.DB.prepare("SELECT 1 AS x FROM chat_images WHERE conversation_id=? LIMIT 1").bind(conversationId).first();
+              hadImages = !!r;
+            } catch {}
+          }
+          if ((images.length || hadImages) && blind && provider === "glm") {
+            const vm = env.GLM_VISION_MODEL || "glm-5v-turbo";
+            autoSwitchNote = "Hệ thống đã tự chuyển lượt này từ " + (wantModel || "GLM") + " sang " + vm + " (bản GLM xem được ảnh) vì cuộc trò chuyện này có ảnh. Mở đầu câu trả lời bằng đúng 1 dòng ngắn báo việc này, rồi trả lời bình thường.";
+            wantModel = vm;
+          } else if (images.length && blind) {
+            const alt = ["glm", ...(env.ALLOW_EXPENSIVE_FALLBACK === "1" ? ["openai", "claude"] : [])].find(id => { const p = getProv(env, id); return !!p && isConfigured(p); });
+            if (!alt) return json({error:"Model đang chọn không xem được ảnh. Hãy chọn GLM (glm-5v-turbo) hoặc Claude/ChatGPT bằng tay nếu muốn AI đọc ảnh, hoặc bỏ ảnh đi."},400);
+            const from = wantModel || provider;
+            provider = alt; wantModel = alt === "glm" ? (env.GLM_VISION_MODEL || "glm-5v-turbo") : "";
+            autoSwitchNote = "Hệ thống đã tự chuyển lượt này từ " + from + " sang " + (getProv(env, alt)?.label || alt) + " vì có ảnh đính kèm. Mở đầu câu trả lời bằng đúng 1 dòng ngắn báo việc này, rồi trả lời bình thường.";
+          }
+        }
         if (!userText && images.length && !textFiles.length) userText = "Hãy xem và phân tích ảnh đính kèm.";
         if (!userText && textFiles.length) userText = "Hãy đọc kỹ tệp văn bản đính kèm và thực hiện yêu cầu trong đó.";
         let skippedFilesNote = "";
@@ -1987,20 +2236,26 @@ export default {
         }
         // v3.4.5: nap lai cac anh da gui truoc do trong hoi thoai (ban nen gon trong D1) — AI luon con nhin thay anh
         let pastImages: { name: string; mime: string; data: string }[] = [];
-        if (provider !== "deepseek") {
+        // GLM-5.x là model chỉ-văn-bản: gửi image_url sẽ bị Z.ai báo "messages.content.type is invalid"
+        const textOnlyModel = provider === "glm" && !/\dv\b|vision|-v\b/i.test(wantModel || env.GLM_MODEL || "glm-5.2");
+        const droppedImages = textOnlyModel && images.length > 0;
+        if (textOnlyModel) images.length = 0;
+        if (provider !== "deepseek" && !textOnlyModel) {
           await ensureChatImages(env);
           const imgRows = await env.DB.prepare(
             "SELECT name,mime,data FROM chat_images WHERE conversation_id=? ORDER BY rowid DESC LIMIT 12"
           ).bind(conversationId).all<{ name: string; mime: string; data: string }>();
           pastImages = (imgRows.results || []).reverse();
         }
-        const history = Array.isArray(body.history) ? trimHistory(body.history.slice(-40).map((m:any)=>({
+        const fullHistory = Array.isArray(body.history) ? trimHistory(body.history.slice(-40).map((m:any)=>({
           role: m.role === "assistant" ? "assistant" : "user",
           content: safeText(stripFileBodies(typeof m.content === "string" ? m.content : ""),30000)
         })), num(env.MAX_HISTORY_MSGS,30), num(env.MAX_HISTORY_CHARS,120000)) : [];
         const persist = body.persist !== false;
         if (!userText) return json({error:"Nội dung yêu cầu đang trống."},400);
         if (!conversationId) return json({error:"Thiếu mã hội thoại."},400);
+        const mem = await buildMemory(env, conversationId, fullHistory, provider, request.signal).catch(() => ({ history: fullHistory, memMsg: null as Msg | null, note: "" }));
+        const history = mem.history;
 
         const exists = await env.DB.prepare("SELECT id FROM conversations WHERE id=?")
           .bind(conversationId).first();
@@ -2063,14 +2318,19 @@ export default {
           requestedAt: now(),
           title: userText.replace(/\s+/g," ").slice(0,60) || "Yêu cầu",
           imagesMem: memImages,
+          memNote: mem.note,
           messages: [
           system,
           { role:"system", content:"Trong câu trả lời, hãy nêu ngắn gọn cách tiếp cận hoặc các bước chính để người dùng hiểu giải pháp. Chỉ cung cấp tóm tắt hữu ích, không trình bày suy nghĩ nội bộ chi tiết." },
+          ...(lispRules ? [{ role:"system", content:"QUY TẮC LISP RIÊNG CỦA NGƯỜI DÙNG — luôn tuân theo khi viết hoặc sửa AutoLISP (nếu quy tắc mâu thuẫn với yêu cầu trong tin nhắn thì làm theo tin nhắn):\n" + lispRules }] : []),
           ...(fileSystemMsg ? [fileSystemMsg] : []),
           ...(imagesMsg ? [imagesMsg] : []),
+          ...(mem.memMsg ? [mem.memMsg] : []),
           ...history,
           ...(answerMode === "explain" ? [{ role:"system", grp:"dyn", content:EXPLAIN_RULES }] : (body.mode === "code" ? [{ role:"system", grp:"dyn", content:CODE_RULES }] : [])),
           ...(images.length ? [{ role:"system", grp:"dyn", content:IMAGE_MEMORY_RULES }] : []),
+          ...(autoSwitchNote ? [{ role:"system", grp:"dyn", content:autoSwitchNote }] : []),
+          ...(droppedImages ? [{ role:"system", grp:"dyn", content:"Lưu ý: model GLM này chỉ đọc văn bản, người dùng có gửi kèm ảnh nhưng hệ thống không chuyển ảnh sang được. Hãy nói ngắn gọn rằng bạn không xem được ảnh và đề nghị đổi sang model có khả năng nhìn ảnh (Claude, ChatGPT, Qwen-VL) hoặc gõ lại nội dung ảnh." }] : []),
           ...(skippedFilesNote ? [{ role:"system", grp:"dyn", content:skippedFilesNote }] : []),
           ...(userText.startsWith("↩ Trả lời đoạn:") ? [{ role:"system", grp:"dyn", content:REPLY_RULES }] : []),
           ...(editorMsg ? [editorMsg] : []),
