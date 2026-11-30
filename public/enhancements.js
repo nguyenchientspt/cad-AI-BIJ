@@ -1648,7 +1648,7 @@
   document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(recoverJobs, 400); });
 
   const version = document.querySelector(".brand small");
-  if (version) version.textContent = "v3.4.9";
+  if (version) { try { version.textContent = "v" + UI_VER; } catch { version.textContent = "v3.5.2"; } }
 })();
 
 /* ===== v3.4.9: Quy tắc LISP riêng + tự kiểm tra code AutoLISP (chạy trên máy, không tốn token) ===== */
