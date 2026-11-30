@@ -1992,13 +1992,17 @@
     if (ch.length) {
       const l = document.createElement("div");
       l.style.cssText = "margin-top:4px";
-      l.append("Sửa ở dòng: ");
+      const tg = document.createElement("a"); tg.href = "#"; tg.className = "verToggle";
+      const lst = document.createElement("span"); lst.style.display = "none";
+      tg.textContent = "▸ " + ch.length + " chỗ thay đổi (bấm để xem)";
+      tg.onclick = e => { e.preventDefault(); const open = lst.style.display === "none"; lst.style.display = open ? "inline" : "none"; tg.textContent = (open ? "▾ " : "▸ ") + ch.length + " chỗ thay đổi" + (open ? " (bấm số dòng để nhảy tới)" : " (bấm để xem)"); };
+      l.append(tg, document.createElement("br"), lst);
       ch.forEach((r, i) => {
         const a = document.createElement("a");
         a.href = "#"; a.textContent = rangeText(r);
         a.title = "Mở bản này và nhảy tới dòng " + rangeText(r);
         a.onclick = e => { e.preventDefault(); openVersion(v, r); };
-        l.append(a); if (i < ch.length - 1) l.append(", ");
+        lst.append(a); if (i < ch.length - 1) lst.append(", ");
       });
       box.append(l);
     } else {
