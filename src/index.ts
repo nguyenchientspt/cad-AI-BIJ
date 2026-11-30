@@ -15,7 +15,7 @@ export interface Env {
   GLM_API_KEY?: string;
   GLM_MODEL?: string;
   GLM_BASE_URL?: string;
-  GLM_VISION_MODEL?: string;
+  GLM_VISION_MODEL?: string; ALLOW_EXPENSIVE_FALLBACK?: string;
   GLM_THINKING?: string;
   GLM_STREAM?: string;
   MEMORY?: string;              // "0" = tắt tóm tắt tin cũ
@@ -51,7 +51,7 @@ export interface Env {
   USD_VND?: string;             // ty gia quy doi hien tren giao dien (mac dinh 26000 dong/USD)
   PRICES?: string;              // JSON gia USD/1 trieu token: {"model":{"in":x,"out":y}}
 }
-const APP_VERSION = "3.5.2";
+const APP_VERSION = "3.5.3";
 const CORS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: CORS });
 const now = () => new Date().toISOString();
@@ -245,7 +245,7 @@ async function buildMemory(env: Env, conversationId: string, history: Msg[], pre
   }
   const body = (summary ? "BẢN TÓM TẮT CŨ:\n" + summary + "\n\n" : "") + "CÁC TIN CẦN TÓM TẮT THÊM:\n" +
     fresh.map(m => (m.role === "user" ? "NGƯỜI DÙNG: " : "AI: ") + String(m.content).slice(0, 6000)).join("\n\n");
-  const order = [env.MEMORY_PROVIDER || "", "deepseek", preferProvider, "claude", "openai", "qwen", "glm"].filter((x, i, a) => x && a.indexOf(x) === i);
+  const order = [env.MEMORY_PROVIDER || "", "deepseek", "glm", "qwen", ...(env.ALLOW_EXPENSIVE_FALLBACK === "1" ? [preferProvider, "openai", "claude"] : [])].filter((x, i, a) => x && a.indexOf(x) === i);
   for (const pid of order) {
     const pv = getProv(env, pid);
     if (!pv || !isConfigured(pv)) continue;
@@ -1138,7 +1138,7 @@ async function executeChat(env: Env, plan: ChatPlan, signal?: AbortSignal, isCan
     if (!result) {
       // Vẫn bị từ chối dù đã rút gọn → chuyển lượt này sang nhà cung cấp khác đã có key, để người dùng làm tiếp được
       const sizes = [plan.messages, ...[1, 2, 3].map(st => slimMessages(plan.messages, st))].map(ms => JSON.stringify(ms).length);
-      for (const alt of ["deepseek", "claude", "openai", "qwen", "glm"]) {
+      for (const alt of ["deepseek", "glm", "qwen", ...(env.ALLOW_EXPENSIVE_FALLBACK === "1" ? ["openai", "claude"] : [])]) {
         if (alt === provider) continue;
         const ap = getProv(env, alt);
         if (!ap || !isConfigured(ap)) continue;
@@ -2174,10 +2174,10 @@ export default {
             autoSwitchNote = "Hệ thống đã tự chuyển lượt này từ " + (wantModel || "GLM") + " sang " + vm + " (bản GLM xem được ảnh) vì cuộc trò chuyện này có ảnh. Mở đầu câu trả lời bằng đúng 1 dòng ngắn báo việc này, rồi trả lời bình thường.";
             wantModel = vm;
           } else if (images.length && blind) {
-            const alt = ["claude", "openai"].find(id => { const p = getProv(env, id); return !!p && isConfigured(p); });
-            if (!alt) return json({error:"Model đang chọn không xem được ảnh và chưa có API key Claude/ChatGPT để tự chuyển. Hãy bỏ ảnh hoặc thêm key."},400);
+            const alt = ["glm", ...(env.ALLOW_EXPENSIVE_FALLBACK === "1" ? ["openai", "claude"] : [])].find(id => { const p = getProv(env, id); return !!p && isConfigured(p); });
+            if (!alt) return json({error:"Model đang chọn không xem được ảnh. Hãy chọn GLM (glm-5v-turbo) hoặc Claude/ChatGPT bằng tay nếu muốn AI đọc ảnh, hoặc bỏ ảnh đi."},400);
             const from = wantModel || provider;
-            provider = alt; wantModel = "";
+            provider = alt; wantModel = alt === "glm" ? (env.GLM_VISION_MODEL || "glm-5v-turbo") : "";
             autoSwitchNote = "Hệ thống đã tự chuyển lượt này từ " + from + " sang " + (getProv(env, alt)?.label || alt) + " vì có ảnh đính kèm. Mở đầu câu trả lời bằng đúng 1 dòng ngắn báo việc này, rồi trả lời bình thường.";
           }
         }
