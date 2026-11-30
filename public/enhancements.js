@@ -1975,7 +1975,7 @@
       try { window.CAD_LISP_FILES && window.CAD_LISP_FILES.set(v.name, code); } catch {}
       try { updateChars(); } catch {}
       // Cập nhật lại các thẻ "chỗ sửa" trong câu trả lời theo code vừa mở (hiện ✓ đã áp thay vì ⚠)
-      document.querySelectorAll("#messages div").forEach(el => { if (typeof el._refresh === "function") { try { el._refresh(); } catch {} } });
+      document.querySelectorAll("#messages .pvx").forEach(el => { if (typeof el._refresh === "function") { try { el._refresh(); } catch {} } });
     }
     if (gotoLine && typeof gotoEditorLine === "function") { try { gotoEditorLine(gotoLine[0], gotoLine[1]); } catch {} }
   }
@@ -1989,30 +1989,11 @@
     head.innerHTML = "📄 <b></b> · bản " + no + " · " + Number(v.lines || 0).toLocaleString("vi-VN") + " dòng" + (no === versions.length ? " · <span style='color:#2e8b57'>bản mới nhất</span>" : "");
     head.querySelector("b").textContent = v.name;
     box.append(head);
-    if (ch.length) {
-      const l = document.createElement("div");
-      l.style.cssText = "margin-top:4px";
-      const tg = document.createElement("a"); tg.href = "#"; tg.className = "verToggle";
-      const lst = document.createElement("span"); lst.style.display = "none";
-      tg.textContent = "▸ " + ch.length + " chỗ thay đổi (bấm để xem)";
-      tg.onclick = e => { e.preventDefault(); const open = lst.style.display === "none"; lst.style.display = open ? "inline" : "none"; tg.textContent = (open ? "▾ " : "▸ ") + ch.length + " chỗ thay đổi" + (open ? " (bấm số dòng để nhảy tới)" : " (bấm để xem)"); };
-      l.append(tg, document.createElement("br"), lst);
-      ch.forEach((r, i) => {
-        const a = document.createElement("a");
-        a.href = "#"; a.textContent = rangeText(r);
-        a.title = "Mở bản này và nhảy tới dòng " + rangeText(r);
-        a.onclick = e => { e.preventDefault(); openVersion(v, r); };
-        lst.append(a); if (i < ch.length - 1) lst.append(", ");
-      });
-      box.append(l);
-    } else {
-      const l = document.createElement("div"); l.style.opacity = ".75"; l.textContent = "Bản đầu tiên của file trong cuộc trò chuyện này."; box.append(l);
-    }
     const act = document.createElement("div");
     act.style.cssText = "margin-top:6px;display:flex;gap:6px;flex-wrap:wrap";
-    const b1 = document.createElement("button"); b1.type = "button"; b1.textContent = "Mở vào Editor";
+    const b1 = document.createElement("button"); b1.type = "button"; b1.textContent = "Xem trong Editor";
     b1.onclick = async () => { await openVersion(v); try { toast("Đã mở " + v.name + " (bản " + no + ") vào Editor."); } catch {} };
-    const b2 = document.createElement("button"); b2.type = "button"; b2.textContent = "⬇ Tải .lsp";
+    const b2 = document.createElement("button"); b2.type = "button"; b2.textContent = "⬇ Tải file hoàn chỉnh lúc này"; b2.className = "primary";
     b2.onclick = async () => {
       if (v._code == null) { const r = await fetch("/api/code-versions/" + v.id); v._code = (await r.json()).code || ""; }
       const base = v.name.replace(/\.(lsp|txt)$/i, "");
@@ -2020,7 +2001,7 @@
       const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = base + (no === versions.length ? "" : "_ban" + no) + ".lsp"; a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 4000);
     };
-    act.append(b1, b2);
+    act.append(b2, b1);
     for (const b of [b1, b2]) b.style.fontSize = "12px";
     box.append(act);
     return box;
@@ -2087,7 +2068,7 @@
   // Bấm các nút áp code trong câu trả lời (↗ Editor, Áp chỗ này, Áp tất cả…) → lưu bản gắn vào câu trả lời đó
   document.addEventListener("click", e => {
     const btn = e.target.closest && e.target.closest("#messages button");
-    if (!btn || btn.closest(".verCard") || btn.classList.contains("autoPatchBtn")) return;
+    if (!btn || btn.closest(".verCard,.histBtn") || btn.classList.contains("autoPatchBtn")) return;
     if (!/Editor|Áp/i.test(btn.textContent || "")) return;
     const before = ed().value, bub = btn.closest(".bubble");
     const idx = bubbles().indexOf(bub);
@@ -2212,9 +2193,21 @@
       if (!b.classList.contains("assistant") || b.querySelector(".verCard,.histBtn")) return;
       const c = M[i] && M[i].content || "";
       if (!parsePatchBlocks(c).length && !allLispBlocks(c)) return;
+      const wrap = document.createElement("div"); wrap.className = "histBtn"; wrap.style.cssText = "margin:6px 0 2px;display:flex;gap:6px;flex-wrap:wrap";
+      const dlb = document.createElement("button"); dlb.type = "button"; dlb.className = "primary"; dlb.textContent = "⬇ Tải file hoàn chỉnh lúc này"; dlb.style.fontSize = "12px";
+      dlb.onclick = async () => {
+        dlb.disabled = true; const old = dlb.textContent; dlb.textContent = "Đang dựng file…";
+        try {
+          const r = await rebuildAt(i);
+          if (!r) { toast("Không tìm thấy file gốc trong cuộc trò chuyện để dựng lại."); return; }
+          const bl = new Blob([r.code], { type: "text/plain;charset=utf-8" }); const a = document.createElement("a");
+          a.href = URL.createObjectURL(bl); a.download = (r.name || "code.lsp").replace(/\.lsp$/i, "") + "_bancu.lsp"; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+          toast(r.fails ? "Đã tải. ⚠ Có " + r.fails + " chỗ sửa không khớp nên file có thể hơi khác lúc đó — nên mở thử trong CAD." : "Đã tải file hoàn chỉnh ở thời điểm câu trả lời này.");
+        } finally { dlb.disabled = false; dlb.textContent = old; }
+      };
       const btn = document.createElement("button");
-      btn.type = "button"; btn.className = "histBtn"; btn.textContent = "🕘 Xem bản đầy đủ lúc này";
-      btn.style.cssText = "margin:6px 0 2px;font-size:12px";
+      btn.type = "button"; btn.textContent = "Xem trong Editor";
+      btn.style.cssText = "font-size:12px";
       btn.onclick = async () => {
         btn.disabled = true; const old = btn.textContent; btn.textContent = "Đang dựng lại…";
         try {
@@ -2224,7 +2217,7 @@
           window.CAD_VIEW.show({ code: r.code, name: r.name, ranges: r.ranges, fails: r.fails, exact: r.exact, label: "ngay sau câu trả lời này" + (when ? " (" + when.trim().slice(0, 16) + ")" : "") });
         } finally { btn.disabled = false; btn.textContent = old; }
       };
-      b.append(btn);
+      wrap.append(dlb, btn); b.append(wrap);
     });
   }
   new MutationObserver(() => { clearTimeout(addButtons.t); addButtons.t = setTimeout(addButtons, 400); }).observe($("messages"), { childList: true });
