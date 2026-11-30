@@ -1860,10 +1860,12 @@
     if (document.activeElement === ta) { prevVal = ta.value; return; }
     const v = ta.value;
     if (v.length === prevVal.length && v === prevVal) return;
-    const bigChange = Math.abs(v.length - prevVal.length) > 30;
+    const bigChange = Math.abs(v.length - prevVal.length) > 30 || v.slice(0, 200) !== prevVal.slice(0, 200);
     if (bigChange) {
+      lost = [];
       const before = defNames(prevVal), after = defNames(v);
-      if (before.size >= 2) {
+      // Đang xem/đổi giữa các bản cũ thì không coi là "mất hàm"
+      if (before.size >= 2 && !(window.CAD_VIEW && window.CAD_VIEW.active()) && !window.CAD_SWITCHING) {
         lost = [...before].filter(n => !after.has(n));
         if (lost.length > Math.max(3, before.size * 0.5)) lost = []; // đổi sang file khác hẳn: không coi là mất hàm
       }
@@ -1912,4 +1914,316 @@
   window.addEventListener("resize", () => { lh = 0; lastKey = ""; draw(); });
   new ResizeObserver(() => { lastKey = ""; draw(); }).observe(c);
   window.updateGutter();
+})();
+
+/* ===== v3.5.0: Lưu từng bản code của Editor theo cuộc trò chuyện — mở lại không mất bản cuối, biết sửa ở dòng nào ===== */
+(() => {
+  const $ = id => document.getElementById(id);
+  const ed = () => $("code");
+  const isPlaceholder = v => !v || !v.trim() || /^;; Vùng code AutoLISP/.test(v.trim());
+  const conv = () => { try { return currentId || ""; } catch { return ""; } };
+  const bubbles = () => [...$("messages").querySelectorAll(":scope > .bubble")];
+  let versions = [];          // danh sách bản của cuộc đang mở
+  let pending = null;         // { conv, before } khi đang chờ AI trả lời
+
+  // Các dòng mới/đổi so với bản trước → gộp thành khoảng dòng
+  function changedRanges(before, after) {
+    const A = String(before || "").split("\n"), B = String(after || "").split("\n");
+    let p = 0; while (p < A.length && p < B.length && A[p] === B[p]) p++;
+    let sA = A.length - 1, sB = B.length - 1; while (sA >= p && sB >= p && A[sA] === B[sB]) { sA--; sB--; }
+    const bag = new Map(); for (let i = p; i <= sA; i++) bag.set(A[i], (bag.get(A[i]) || 0) + 1);
+    const lines = [];
+    for (let i = p; i <= sB; i++) { const k = B[i], n = bag.get(k) || 0; if (n > 0 && k.trim()) bag.set(k, n - 1); else lines.push(i + 1); }
+    if (!lines.length && sA >= p) lines.push(Math.min(p + 1, B.length)); // chỉ xóa dòng
+    const out = [];
+    for (const n of lines) { const l = out[out.length - 1]; if (l && n <= l[1] + 2) l[1] = n; else out.push([n, n]); }
+    return out.slice(0, 40);
+  }
+  const rangeText = r => r[0] === r[1] ? String(r[0]) : r[0] + "–" + r[1];
+
+  async function save(msgIndex, before) {
+    const code = ed().value;
+    if (isPlaceholder(code) || code === before) return;
+    const changes = isPlaceholder(before) ? [] : changedRanges(before, code);
+    const name = window.CAD_CODE_NAME || (code.match(/\(defun\s+c:([\w-]+)/i) || [, "code"])[1] + ".lsp";
+    try {
+      const r = await fetch("/api/code-versions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ conversationId: conv(), msgIndex, name, code, changes }) });
+      const d = await r.json();
+      if (!r.ok || d.same) return;
+      versions.push({ id: d.id, msg_index: msgIndex, name, changes: JSON.stringify(changes), lines: code.split("\n").length, created_at: new Date().toISOString() });
+      paint();
+    } catch {}
+  }
+
+  async function openVersion(v, gotoLine) {
+    const no = versions.indexOf(v) + 1;
+    if (no && no < versions.length && window.CAD_VIEW) {
+      const code0 = v._code != null ? v._code : (v._code = (await (await fetch("/api/code-versions/" + v.id)).json()).code || "");
+      let ch = []; try { ch = JSON.parse(v.changes || "[]"); } catch {}
+      return window.CAD_VIEW.show({ code: code0, name: v.name, ranges: gotoLine ? [gotoLine] : ch, label: "bản " + no + " (" + new Date(v.created_at).toLocaleString("vi-VN", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" }) + ")", exact: true });
+    }
+    let code = v._code;
+    if (code == null) {
+      const r = await fetch("/api/code-versions/" + v.id); const d = await r.json();
+      if (!r.ok) { try { toast(d.error || "Không mở được bản code."); } catch {} return; }
+      code = v._code = d.code;
+    }
+    if (ed().value !== code) {
+      window.CAD_SWITCHING = true; setTimeout(() => { window.CAD_SWITCHING = false; }, 1600);
+      if (typeof setEditorText === "function") setEditorText(code); else ed().value = code;
+      window.CAD_CODE_NAME = v.name;
+      try { window.CAD_LISP_FILES && window.CAD_LISP_FILES.set(v.name, code); } catch {}
+      try { updateChars(); } catch {}
+      // Cập nhật lại các thẻ "chỗ sửa" trong câu trả lời theo code vừa mở (hiện ✓ đã áp thay vì ⚠)
+      document.querySelectorAll("#messages div").forEach(el => { if (typeof el._refresh === "function") { try { el._refresh(); } catch {} } });
+    }
+    if (gotoLine && typeof gotoEditorLine === "function") { try { gotoEditorLine(gotoLine[0], gotoLine[1]); } catch {} }
+  }
+
+  function card(v, no) {
+    const ch = (() => { try { return JSON.parse(v.changes || "[]"); } catch { return []; } })();
+    const box = document.createElement("div");
+    box.className = "verCard";
+    box.style.cssText = "margin:8px 0 2px;padding:8px 10px;border:1px solid rgba(128,128,128,.35);border-radius:10px;font-size:13px;line-height:1.5";
+    const head = document.createElement("div");
+    head.innerHTML = "📄 <b></b> · bản " + no + " · " + Number(v.lines || 0).toLocaleString("vi-VN") + " dòng" + (no === versions.length ? " · <span style='color:#2e8b57'>bản mới nhất</span>" : "");
+    head.querySelector("b").textContent = v.name;
+    box.append(head);
+    if (ch.length) {
+      const l = document.createElement("div");
+      l.style.cssText = "margin-top:4px";
+      l.append("Sửa ở dòng: ");
+      ch.forEach((r, i) => {
+        const a = document.createElement("a");
+        a.href = "#"; a.textContent = rangeText(r);
+        a.title = "Mở bản này và nhảy tới dòng " + rangeText(r);
+        a.onclick = e => { e.preventDefault(); openVersion(v, r); };
+        l.append(a); if (i < ch.length - 1) l.append(", ");
+      });
+      box.append(l);
+    } else {
+      const l = document.createElement("div"); l.style.opacity = ".75"; l.textContent = "Bản đầu tiên của file trong cuộc trò chuyện này."; box.append(l);
+    }
+    const act = document.createElement("div");
+    act.style.cssText = "margin-top:6px;display:flex;gap:6px;flex-wrap:wrap";
+    const b1 = document.createElement("button"); b1.type = "button"; b1.textContent = "Mở vào Editor";
+    b1.onclick = async () => { await openVersion(v); try { toast("Đã mở " + v.name + " (bản " + no + ") vào Editor."); } catch {} };
+    const b2 = document.createElement("button"); b2.type = "button"; b2.textContent = "⬇ Tải .lsp";
+    b2.onclick = async () => {
+      if (v._code == null) { const r = await fetch("/api/code-versions/" + v.id); v._code = (await r.json()).code || ""; }
+      const base = v.name.replace(/\.(lsp|txt)$/i, "");
+      const blob = new Blob([v._code], { type: "text/plain;charset=utf-8" });
+      const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = base + (no === versions.length ? "" : "_ban" + no) + ".lsp"; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    };
+    act.append(b1, b2);
+    for (const b of [b1, b2]) b.style.fontSize = "12px";
+    box.append(act);
+    return box;
+  }
+
+  function paint() {
+    document.querySelectorAll("#messages .verCard").forEach(x => x.remove());
+    const bs = bubbles();
+    versions.forEach((v, i) => {
+      let target = bs[v.msg_index];
+      if (!target || !target.classList.contains("assistant")) target = [...bs].reverse().find(b => b.classList.contains("assistant"));
+      if (target) { target.querySelectorAll(".histBtn").forEach(x => x.remove()); target.append(card(v, i + 1)); }
+    });
+  }
+
+  async function loadFor(cid, openLatest) {
+    versions = [];
+    if (!cid) return;
+    try {
+      const r = await fetch("/api/code-versions?conversationId=" + encodeURIComponent(cid));
+      const d = await r.json();
+      if (conv() !== cid) return;
+      versions = d.versions || [];
+    } catch { return; }
+    paint();
+    if (openLatest && versions.length) {
+      const v = versions[versions.length - 1];
+      await openVersion(v);
+      try { toast("Đã mở bản cuối: " + v.name + " (bản " + versions.length + ")."); } catch {}
+    }
+  }
+
+  // Mở cuộc trò chuyện → nạp danh sách bản + đưa bản cuối vào Editor
+  if (typeof window.openChat === "function") {
+    const orig = window.openChat;
+    window.openChat = async function (...a) { const r = await orig.apply(this, a); await loadFor(conv(), true); return r; };
+  }
+  const origNew = window.newChat;
+  if (typeof origNew === "function") window.newChat = async function (...a) { const r = await origNew.apply(this, a); versions = []; return r; };
+
+  // Gửi câu hỏi → nhớ code trước khi AI sửa
+  const f0 = window.fetch;
+  window.fetch = function (input, init) {
+    try {
+      const u = typeof input === "string" ? input : input.url;
+      if (/\/api\/chat(\?|$)/.test(u) && (init?.method || "GET").toUpperCase() === "POST")
+        pending = { conv: conv(), before: ed().value };
+    } catch {}
+    return f0.apply(this, arguments);
+  };
+  // AI trả lời xong (bubble mới) → lưu bản nếu Editor đã đổi
+  new MutationObserver(muts => {
+    if (!pending) return;
+    const added = muts.some(m => [...m.addedNodes].some(n => n.classList && n.classList.contains("bubble") && n.classList.contains("assistant") && !n.classList.contains("pending")));
+    if (!added) return;
+    const p = pending; pending = null;
+    setTimeout(() => {
+      if (conv() !== p.conv) return;
+      const bs = bubbles(); let idx = bs.length - 1;
+      while (idx >= 0 && !bs[idx].classList.contains("assistant")) idx--;
+      save(idx, p.before);
+    }, 900);
+  }).observe($("messages"), { childList: true });
+  // Bấm các nút áp code trong câu trả lời (↗ Editor, Áp chỗ này, Áp tất cả…) → lưu bản gắn vào câu trả lời đó
+  document.addEventListener("click", e => {
+    const btn = e.target.closest && e.target.closest("#messages button");
+    if (!btn || btn.closest(".verCard") || btn.classList.contains("autoPatchBtn")) return;
+    if (!/Editor|Áp/i.test(btn.textContent || "")) return;
+    const before = ed().value, bub = btn.closest(".bubble");
+    const idx = bubbles().indexOf(bub);
+    setTimeout(() => save(idx, before), 700);
+  }, true);
+  // Lỗi khi gửi → bỏ trạng thái chờ
+  window.addEventListener("unhandledrejection", () => { pending = null; });
+  window.CAD_VER = {
+    list: () => versions,
+    code: async v => { if (v._code == null) { const r = await fetch("/api/code-versions/" + v.id); v._code = (await r.json()).code || ""; } return v._code; },
+    save: (idx, before) => save(idx, before),
+    ranges: changedRanges
+  };
+  if (conv()) loadFor(conv(), isPlaceholder(ed().value));
+})();
+
+
+/* ===== v3.5.1: Xem lại bản code ĐẦY ĐỦ tại bất kỳ câu trả lời cũ nào (kể cả câu chỉ có đoạn sửa) ===== */
+(() => {
+  const $ = id => document.getElementById(id);
+  const ed = () => $("code");
+  const bubbles = () => [...$("messages").querySelectorAll(":scope > .bubble")];
+  const msgs = () => { try { return localMessages; } catch { return []; } };
+
+  // Ghép các hàm (defun) trả về vào một bản code cho trước (không phụ thuộc Editor hiện tại)
+  function mergeInto(base, patch) {
+    const pDefs = defunMap(patch); if (!pDefs.size) return null;
+    const bDefs = defunMap(base); let hit = 0; for (const k of pDefs.keys()) if (bDefs.has(k)) hit++;
+    if (bDefs.size && hit >= Math.max(2, Math.ceil(bDefs.size * .8)) && patch.length >= base.length * .6) return patch.trim() + "\n";
+    let code = base; const edits = [];
+    for (const [k, f] of pDefs) { const o = bDefs.get(k); if (o) edits.push({ s: o.s, e: o.e, text: f.text }); }
+    edits.sort((a, b) => b.s - a.s); for (const e of edits) code = code.slice(0, e.s) + e.text + code.slice(e.e);
+    const add = []; for (const [k, f] of pDefs) if (!bDefs.has(k)) add.push(f.text);
+    if (add.length) code = code.replace(/\s*$/, "") + "\n\n;; --- Hàm mới thêm (CAD AI) ---\n" + add.join("\n\n") + "\n";
+    return code;
+  }
+  // Áp lần lượt các câu trả lời từ đầu cuộc (hoặc từ bản đã lưu gần nhất) tới câu trả lời số k
+  async function rebuildAt(k) {
+    const M = msgs(); let cur = null, name = "", fails = 0, start = 0, prev = null, exact = false;
+    const vers = (window.CAD_VER && window.CAD_VER.list()) || [];
+    const cp = vers.filter(v => v.msg_index <= k).pop();
+    if (cp) { cur = await window.CAD_VER.code(cp); name = cp.name; start = cp.msg_index + 1; exact = cp.msg_index === k; }
+    if (exact) { const before = vers.filter(v => v.msg_index < k).pop(); prev = before ? await window.CAD_VER.code(before) : null; }
+    for (let i = start; i <= k && i < M.length; i++) {
+      const m = M[i];
+      if (i === k) prev = cur;
+      if (m.role === "user") {
+        const fs = lispFilesFromText(m.content);
+        if (fs.length) { const f = fs.find(x => x.name === name) || fs[fs.length - 1]; cur = f.text; name = f.name; }
+        continue;
+      }
+      if (cur == null) continue;
+      const blocks = parsePatchBlocks(m.content);
+      if (blocks.length) { const r = applyPatchBlocks(cur, blocks); cur = r.code; fails += r.fails.length; }
+      const lb = allLispBlocks(m.content);
+      if (lb) { const mg = mergeInto(cur, lb); if (mg) cur = mg; }
+    }
+    if (cur == null) return null;
+    const ranges = prev != null && window.CAD_VER ? window.CAD_VER.ranges(prev, cur) : [];
+    return { code: cur, name, ranges, fails, exact };
+  }
+
+  // ---- Thanh "đang xem bản cũ" phía trên Editor ----
+  let stash = null;
+  const bar = document.createElement("div");
+  bar.id = "viewBar";
+  bar.style.cssText = "display:none;padding:7px 10px;font-size:12.5px;line-height:1.45;background:rgba(201,138,0,.14);border-bottom:1px solid rgba(201,138,0,.45)";
+  const pc = document.querySelector(".pcode");
+  const edWrap = ed().closest(".edwrap") || ed().parentElement;
+  if (pc && edWrap) edWrap.before(bar);
+  function hide() { bar.style.display = "none"; stash = null; }
+  window.CAD_VIEW = {
+    show({ code, name, ranges, label, fails, exact }) {
+      if (stash == null) stash = { code: ed().value, name: window.CAD_CODE_NAME };
+      window.CAD_SWITCHING = true; setTimeout(() => { window.CAD_SWITCHING = false; }, 1600);
+      ed().value = code; window.CAD_CODE_NAME = name;
+      try { updateChars(); } catch {}
+      bar.innerHTML = "";
+      const t = document.createElement("div");
+      t.innerHTML = "🕘 <b>Đang xem bản cũ</b> — " + label + (ranges && ranges.length ? " · chỗ sửa ở dòng: " : "");
+      (ranges || []).forEach((r, i) => {
+        const a = document.createElement("a"); a.href = "#"; a.textContent = r[0] === r[1] ? r[0] : r[0] + "–" + r[1];
+        a.onclick = e => { e.preventDefault(); try { gotoEditorLine(r[0], r[1]); } catch {} };
+        t.append(a); if (i < ranges.length - 1) t.append(", ");
+      });
+      bar.append(t);
+      if (!exact) {
+        const n = document.createElement("div"); n.style.opacity = ".8";
+        n.textContent = "Bản này được dựng lại bằng cách áp lần lượt các chỗ sửa trong cuộc trò chuyện" + (fails ? " (" + fails + " chỗ sửa không khớp nên có thể khác một chút so với lúc đó)" : "") + ".";
+        bar.append(n);
+      }
+      const act = document.createElement("div"); act.style.cssText = "margin-top:5px;display:flex;gap:6px;flex-wrap:wrap";
+      const use = document.createElement("button"); use.type = "button"; use.textContent = "✅ Dùng lại bản này";
+      use.onclick = async () => {
+        window.CAD_SWITCHING = true; setTimeout(() => { window.CAD_SWITCHING = false; }, 1600);
+        const before = stash ? stash.code : "";
+        hide();
+        const bs = bubbles(); let idx = bs.length - 1; while (idx >= 0 && !bs[idx].classList.contains("assistant")) idx--;
+        if (window.CAD_VER) await window.CAD_VER.save(idx, before);
+        try { toast("Đã dùng lại bản cũ — nó giờ là bản mới nhất, bấm Tải .LSP để lấy file."); } catch {}
+      };
+      const back = document.createElement("button"); back.type = "button"; back.textContent = "↩ Về bản mới nhất";
+      back.onclick = () => { window.CAD_SWITCHING = true; setTimeout(() => { window.CAD_SWITCHING = false; }, 1600); if (stash) { ed().value = stash.code; window.CAD_CODE_NAME = stash.name; try { updateChars(); } catch {} } hide(); };
+      const dl = document.createElement("button"); dl.type = "button"; dl.textContent = "⬇ Tải bản này";
+      dl.onclick = () => { const b = new Blob([ed().value], { type: "text/plain;charset=utf-8" }); const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = (name || "code.lsp").replace(/\.lsp$/i, "") + "_bancu.lsp"; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); };
+      for (const b of [use, back, dl]) b.style.fontSize = "12px";
+      act.append(use, back, dl); bar.append(act);
+      bar.style.display = "block";
+      if (ranges && ranges.length) setTimeout(() => { try { gotoEditorLine(ranges[0][0], ranges[0][1]); } catch {} }, 50);
+    },
+    active: () => stash != null
+  };
+  // Gửi câu hỏi mới khi đang xem bản cũ → coi như dùng bản đang xem (đóng thanh)
+  $("send").addEventListener("click", () => { if (stash) hide(); }, true);
+  // Mở cuộc khác → bỏ trạng thái xem
+  if (typeof window.openChat === "function") { const o = window.openChat; window.openChat = async function (...a) { hide(); return o.apply(this, a); }; }
+
+  // ---- Nút "🕘 Bản đầy đủ lúc này" dưới mỗi câu trả lời cũ có code ----
+  function addButtons() {
+    const bs = bubbles(), M = msgs();
+    bs.forEach((b, i) => {
+      if (!b.classList.contains("assistant") || b.querySelector(".verCard,.histBtn")) return;
+      const c = M[i] && M[i].content || "";
+      if (!parsePatchBlocks(c).length && !allLispBlocks(c)) return;
+      const btn = document.createElement("button");
+      btn.type = "button"; btn.className = "histBtn"; btn.textContent = "🕘 Xem bản đầy đủ lúc này";
+      btn.style.cssText = "margin:6px 0 2px;font-size:12px";
+      btn.onclick = async () => {
+        btn.disabled = true; const old = btn.textContent; btn.textContent = "Đang dựng lại…";
+        try {
+          const r = await rebuildAt(i);
+          if (!r) { toast("Không tìm thấy file gốc trong cuộc trò chuyện để dựng lại bản này."); return; }
+          const when = (b.querySelector(".meta,small,time") || {}).textContent || "";
+          window.CAD_VIEW.show({ code: r.code, name: r.name, ranges: r.ranges, fails: r.fails, exact: r.exact, label: "ngay sau câu trả lời này" + (when ? " (" + when.trim().slice(0, 16) + ")" : "") });
+        } finally { btn.disabled = false; btn.textContent = old; }
+      };
+      b.append(btn);
+    });
+  }
+  new MutationObserver(() => { clearTimeout(addButtons.t); addButtons.t = setTimeout(addButtons, 400); }).observe($("messages"), { childList: true });
+  addButtons();
+  window.CAD_REBUILD = rebuildAt;
 })();
