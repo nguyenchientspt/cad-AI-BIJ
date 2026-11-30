@@ -213,6 +213,10 @@ const MEMORY_PROMPT =
   "5) Việc đang làm dở hoặc câu hỏi còn chờ trả lời. 6) Điều người dùng không thích hoặc dặn tránh. " +
   "Không chép code dài (chỉ nêu tên hàm/lệnh), không bịa, không thêm lời khuyên mới. Nếu có BẢN TÓM TẮT CŨ thì gộp nó với các tin mới thành một bản duy nhất cập nhật.";
 const fp = (t: string) => { let h = 5381; for (let i = 0; i < t.length; i++) h = ((h << 5) + h + t.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + ":" + t.length; };
+async function ensureCodeVersions(env: Env) {
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS code_versions(id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT NOT NULL, msg_index INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL, code TEXT NOT NULL, changes TEXT NOT NULL DEFAULT '[]', lines INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)").run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_code_versions_conv ON code_versions(conversation_id,id)").run();
+}
 async function ensureMemory(env: Env) {
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS conv_memory(conversation_id TEXT PRIMARY KEY, summary TEXT NOT NULL, covered_fp TEXT NOT NULL, covered_n INTEGER NOT NULL, updated_at TEXT NOT NULL)").run();
 }
@@ -1858,9 +1862,44 @@ export default {
         await deleteConversationAttachments(env,historyId);
         await ensureChatImages(env);
         await env.DB.prepare("DELETE FROM chat_images WHERE conversation_id=?").bind(historyId).run();
+        try { await ensureCodeVersions(env); await env.DB.prepare("DELETE FROM code_versions WHERE conversation_id=?").bind(historyId).run(); } catch {}
         await env.DB.prepare("DELETE FROM messages WHERE conversation_id=?").bind(historyId).run();
         await env.DB.prepare("DELETE FROM conversations WHERE id=?").bind(historyId).run();
         return json({ok:true});
+      }
+
+      // ---------- Các bản code của Editor theo từng cuộc trò chuyện (mở lại không mất bản cuối) ----------
+      if (path === "/api/code-versions" && request.method === "GET") {
+        await ensureCodeVersions(env);
+        const cid = safeText(url.searchParams.get("conversationId"), 80);
+        if (!cid) return json({ versions: [] });
+        const rows = await env.DB.prepare(
+          "SELECT id,msg_index,name,changes,lines,LENGTH(code) AS chars,created_at FROM code_versions WHERE conversation_id=? ORDER BY id ASC"
+        ).bind(cid).all();
+        return json({ versions: rows.results || [] });
+      }
+      if (path.startsWith("/api/code-versions/") && request.method === "GET") {
+        await ensureCodeVersions(env);
+        const vid = Number(path.split("/").pop());
+        const row = await env.DB.prepare("SELECT id,conversation_id,msg_index,name,code,changes,lines,created_at FROM code_versions WHERE id=?").bind(vid).first();
+        if (!row) return json({ error: "Không tìm thấy bản code." }, 404);
+        return json(row);
+      }
+      if (path === "/api/code-versions" && request.method === "POST") {
+        await ensureCodeVersions(env);
+        const body: any = await request.json().catch(() => ({}));
+        const cid = safeText(body?.conversationId, 80);
+        const code = typeof body?.code === "string" ? body.code : "";
+        if (!cid || !code.trim()) return json({ error: "Thiếu cuộc trò chuyện hoặc code." }, 400);
+        if (code.length > 900000) return json({ error: "Code quá lớn để lưu bản (giới hạn 900.000 ký tự)." }, 413);
+        const last: any = await env.DB.prepare("SELECT id,code FROM code_versions WHERE conversation_id=? ORDER BY id DESC LIMIT 1").bind(cid).first();
+        if (last && last.code === code) return json({ id: last.id, same: true });
+        const r = await env.DB.prepare("INSERT INTO code_versions(conversation_id,msg_index,name,code,changes,lines,created_at) VALUES(?,?,?,?,?,?,?)")
+          .bind(cid, Number(body?.msgIndex) || 0, safeText(body?.name, 180) || "code.lsp", code, safeText(JSON.stringify(body?.changes || []), 4000),
+            code.split("\n").length, now()).run();
+        // Mỗi cuộc giữ 25 bản gần nhất
+        await env.DB.prepare("DELETE FROM code_versions WHERE conversation_id=? AND id NOT IN (SELECT id FROM code_versions WHERE conversation_id=? ORDER BY id DESC LIMIT 25)").bind(cid, cid).run();
+        return json({ id: r.meta?.last_row_id || 0 }, 201);
       }
 
       // ---------- Ghi chu nhanh (luu tren Cloudflare D1) ----------
