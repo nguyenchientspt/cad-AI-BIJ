@@ -51,7 +51,7 @@ export interface Env {
   USD_VND?: string;             // ty gia quy doi hien tren giao dien (mac dinh 26000 dong/USD)
   PRICES?: string;              // JSON gia USD/1 trieu token: {"model":{"in":x,"out":y}}
 }
-const APP_VERSION = "3.5.5";
+const APP_VERSION = "3.5.6";
 const CORS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: CORS });
 const now = () => new Date().toISOString();
@@ -1532,7 +1532,7 @@ export default {
         return new Response(fileResponse.body,{
           headers:{
             "content-type":file.mime_type||"application/octet-stream",
-            "content-disposition":"attachment; filename=\""+fallback+"\"; filename*=UTF-8''"+encodeURIComponent(file.name),
+            "content-disposition":(/^image\//.test(file.mime_type||"")&&!url.searchParams.has("dl")?"inline":"attachment")+"; filename=\""+fallback+"\"; filename*=UTF-8''"+encodeURIComponent(file.name),
             "cache-control":"private, no-store","x-content-type-options":"nosniff"
           }
         });
@@ -1997,7 +1997,7 @@ export default {
         return new Response(object.body,{
           headers:{
             "content-type":file.mime_type || "application/octet-stream",
-            "content-disposition":"attachment; filename=\""+fallbackName+"\"; filename*=UTF-8''"+encodedName,
+            "content-disposition":(/^image\//.test(file.mime_type||"")&&!url.searchParams.has("dl")?"inline":"attachment")+"; filename=\""+fallbackName+"\"; filename*=UTF-8''"+encodedName,
             "cache-control":"private, no-store",
             "x-content-type-options":"nosniff"
           }
