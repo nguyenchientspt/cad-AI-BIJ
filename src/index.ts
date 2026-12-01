@@ -51,7 +51,7 @@ export interface Env {
   USD_VND?: string;             // ty gia quy doi hien tren giao dien (mac dinh 26000 dong/USD)
   PRICES?: string;              // JSON gia USD/1 trieu token: {"model":{"in":x,"out":y}}
 }
-const APP_VERSION = "3.5.3";
+const APP_VERSION = "3.5.5";
 const CORS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: CORS });
 const now = () => new Date().toISOString();
@@ -996,6 +996,7 @@ async function providerCall(env: Env, provider: string, modelWanted: string, mes
       detail = "máy chủ " + p.label + " trả trang lỗi HTML (" + ttl + ") — thường do tường lửa của nhà cung cấp chặn yêu cầu quá lớn (file dài + ảnh) hoặc tạm thời quá tải. Thử gửi lại, bỏ bớt ảnh/tệp, hoặc mở cuộc trò chuyện mới";
     }
     if (/^error code: 52[0-9]/i.test(String(detail))) detail += " (nhà cung cấp xử lý quá lâu hoặc tạm lỗi — thử gửi lại)";
+    if (/^error code: 10\d\d/i.test(String(detail))) { let h = ""; try { h = new URL(p.base).host; } catch { h = p.base; } detail += " (Cloudflare chặn khi gọi tới " + h + ")"; }
     const money = resp.status === 402 || /insufficient|balance|quota|credit|billing|exceeded/i.test(String(detail));
     const hasImg = messages.some(m => Array.isArray(m.content)) && /image|vision|media|content type|multimodal/i.test(String(detail));
     const badKey = resp.status === 401 || /invalid.*(api.?key|x-api-key)|authentication|unauthori[sz]ed/i.test(String(detail));
