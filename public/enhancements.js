@@ -1055,7 +1055,20 @@
       }
       {
         const edNow = $("code").value;
-        const dec = decideAuto(body.message || "", edNow, Array.isArray(body.textFiles) ? body.textFiles : []);
+        // Editor trống mà cuộc trò chuyện đã có code: lấy bản mới nhất gửi kèm cho AI (không nạp vào Editor nên không lag)
+        let autoLatest = null;
+        if (!isRealCode(edNow) && body.conversationId && !body.largeFilePlan) {
+          try {
+            const vs = (window.CAD_VER && window.CAD_VER.list()) || [];
+            if (vs.length) { const v = vs[vs.length - 1]; autoLatest = { name: v.name, code: await window.CAD_VER.code(v) }; }
+            else if (window.CAD_REBUILD && Array.isArray(localMessages) && localMessages.length) {
+              const r = await window.CAD_REBUILD(localMessages.length - 1);
+              if (r && r.code && isRealCode(r.code)) autoLatest = { name: r.name || "code.lsp", code: r.code };
+            }
+          } catch {}
+          if (autoLatest && !isRealCode(autoLatest.code)) autoLatest = null;
+        }
+        const dec = decideAuto(body.message || "", autoLatest ? autoLatest.code : edNow, Array.isArray(body.textFiles) ? body.textFiles : []);
         body.mode = dec.mode;
         window.CAD_MODE = dec.mode === "code" ? "code" : "explain";
         window.CAD_LAST_MODE = dec.mode;
@@ -1063,6 +1076,11 @@
         try { if (window.CAD_GET_RULES) body.lispRules = window.CAD_GET_RULES(); } catch {}
         if (!dec.sendEditor) body.editorCode = "";
         else if (!body.editorCode && isRealCode(edNow) && !body.largeFilePlan) body.editorCode = edNow;
+        else if ((!body.editorCode || !isRealCode(body.editorCode)) && autoLatest) {
+          body.editorCode = autoLatest.code;
+          try { window.CAD_LISP_FILES && window.CAD_LISP_FILES.set(autoLatest.name, autoLatest.code); window.CAD_CODE_NAME = autoLatest.name; } catch {}
+          try { toast("📎 Tự gửi kèm bản code mới nhất của cuộc trò chuyện (" + autoLatest.name + ") cho AI."); } catch {}
+        }
       }
       sentBody = body;
       requestInit = { ...init, body: JSON.stringify(body), signal: activeController.signal };
@@ -2017,11 +2035,14 @@
   function paint() {
     document.querySelectorAll("#messages .verCard").forEach(x => x.remove());
     const bs = bubbles();
+    // Mỗi câu trả lời chỉ hiện 1 thẻ: bản CUỐI CÙNG của câu trả lời đó (áp nhiều lần không sinh thêm thẻ)
+    const last = new Map();
     versions.forEach((v, i) => {
       let target = bs[v.msg_index];
       if (!target || !target.classList.contains("assistant")) target = [...bs].reverse().find(b => b.classList.contains("assistant"));
-      if (target) { target.querySelectorAll(".histBtn").forEach(x => x.remove()); target.append(card(v, i + 1)); }
+      if (target) last.set(target, [v, i + 1]);
     });
+    last.forEach(([v, no], target) => { target.querySelectorAll(".histBtn").forEach(x => x.remove()); target.append(card(v, no)); });
   }
 
   async function loadFor(cid, openLatest) {
@@ -2044,7 +2065,7 @@
   // Mở cuộc trò chuyện → nạp danh sách bản + đưa bản cuối vào Editor
   if (typeof window.openChat === "function") {
     const orig = window.openChat;
-    window.openChat = async function (...a) { const r = await orig.apply(this, a); await loadFor(conv(), true); return r; };
+    window.openChat = async function (...a) { const r = await orig.apply(this, a); await loadFor(conv(), false); return r; };
   }
   const origNew = window.newChat;
   if (typeof origNew === "function") window.newChat = async function (...a) { const r = await origNew.apply(this, a); versions = []; return r; };
@@ -2089,7 +2110,7 @@
     save: (idx, before) => save(idx, before),
     ranges: changedRanges
   };
-  if (conv()) loadFor(conv(), isPlaceholder(ed().value));
+  if (conv()) loadFor(conv(), false);
 })();
 
 
