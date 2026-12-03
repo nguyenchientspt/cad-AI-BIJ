@@ -1145,11 +1145,18 @@
       const symbolList = symbols.length ? symbols.join(", ") : "(không nhận diện được tên defun)";
       const chunkIn = chunks ? Math.ceil((source.length + chunks.length * (typed.length + symbolList.length + 900)) / 3.5) : 0;
       const chunkOut = chunks ? Math.ceil(source.length / 3.5) : 0;
-      const mode = await chooseLargeLispMode({
+      const bigInfo = {
         fileName, chars: source.length, tokens: wholeTokens,
         wholeOk: wholeTokens <= 250000,
         chunkCount: chunks ? chunks.length : 0, chunkIn, chunkOut, chunkReason
-      });
+      };
+      // Tự chọn: mặc định gửi nguyên file (AI hiểu toàn bộ, trả về đoạn sửa, web tự ghép).
+      // Chỉ chia phần khi file quá lớn không gửi nguyên được. Muốn hỏi lại mỗi lần: localStorage.askBigFile = "1"
+      let mode = null;
+      if (localStorage.getItem("askBigFile") === "1") mode = await chooseLargeLispMode(bigInfo);
+      else if (bigInfo.wholeOk) { mode = "whole"; toast("📖 File lớn " + fileName + ": tự gửi nguyên file (≈ " + wholeTokens.toLocaleString("vi-VN") + " tokens)."); }
+      else if (bigInfo.chunkCount > 1) { mode = "chunks"; toast("🧩 File quá lớn để gửi một lần: tự chia " + bigInfo.chunkCount + " phần rồi ghép lại."); }
+      else mode = await chooseLargeLispMode(bigInfo);
       if (!mode) { toast("Đã hủy gửi file lớn. Tệp vẫn được giữ nguyên trong khung đính kèm."); return; }
       if (mode === "chunks") {
         const instruction = typed || "Hãy đọc, kiểm tra và giữ nguyên code AutoLISP; chỉ sửa lỗi nếu thấy rõ.";
