@@ -2301,6 +2301,26 @@
       } else if (top) top.toks.push(x);
     }
     if (depth > 0 && top) issues.push((/^defun/i.test(top.head) ? "Hàm " + (top.toks[1]?.v || "") + " mở ở dòng " + top.start : "Biểu thức mở ở dòng " + top.start) + " thiếu " + depth + " dấu `)` đóng.");
+    // Gọi hàm có sẵn thiếu đối số (AutoCAD báo "too few arguments" khi chạy tới)
+    if (!issues.some(x => /thừa dấu|thiếu \d+ dấu/.test(x))) {
+      const MIN = { "vl-remove-if-not": 2, "vl-remove-if": 2, "vl-member-if": 2, "vl-some": 2, "vl-every": 2, mapcar: 2, apply: 2, "vl-sort": 2, foreach: 3, nth: 2, assoc: 2, member: 2, cons: 2, substr: 2, setvar: 2, tblsearch: 2, open: 2, polar: 3, distance: 2, angle: 2, "vl-string-translate": 3, "vl-string-search": 2, "vl-string-subst": 3, wcmatch: 2, set_tile: 2, action_tile: 2, new_dialog: 2, mode_tile: 2, getfiled: 4, ssname: 2, "vlax-for": 3, rem: 2, eq: 2, equal: 2, "if": 2, "vl-file-rename": 2, "vl-file-copy": 2, inters: 4, fill_image: 5, vector_image: 5, "vla-insertblock": 7, "vlax-put-property": 3, "vlax-get-property": 2, "vlax-invoke": 2, "vl-registry-write": 2, "vl-registry-read": 1, subst: 3, "vl-position": 2, "vl-string-left-trim": 2, "vl-string-right-trim": 2, "vl-string-trim": 2, lsh: 2, logand: 1, "vl-list-tail": 2 };
+      const st = []; let skipParams = 0;
+      for (let i = 0; i < t.length && issues.length < 8; i++) {
+        const x = t[i];
+        if (x.k === "(") {
+          const h = t[i + 1] && t[i + 1].k === "a" ? t[i + 1].v.toLowerCase() : "";
+          const parent = st[st.length - 1];
+          if (parent) parent.n++;
+          // danh sách tham số của defun/lambda: không phải lời gọi hàm
+          const isParam = parent && /^(defun|defun-q|lambda)$/i.test(parent.h) && ((parent.h.toLowerCase() === "lambda" && parent.n === 2) || (parent.h.toLowerCase() !== "lambda" && parent.n === 3));
+          st.push({ h: isParam ? "" : h, n: 0, line: x.line });
+        } else if (x.k === ")") {
+          const f = st.pop();
+          if (f && f.h && MIN[f.h] && f.n - 1 < MIN[f.h])
+            issues.push("Dòng " + f.line + ": `(" + f.h + " …)` thiếu đối số (cần ít nhất " + (MIN[f.h] - (f.h === "foreach" || f.h === "vlax-for" ? 1 : 0)) + ", đang có " + Math.max(0, f.n - 1 - (f.h === "foreach" || f.h === "vlax-for" ? 1 : 0)) + ") — AutoCAD sẽ báo \"too few arguments\". Thường do đóng ngoặc sớm ở biểu thức trước đó.");
+        } else if (st.length) st[st.length - 1].n++;
+      }
+    }
     // Code lọt ra ngoài defun: biểu thức cấp ngoài cùng dùng biến cục bộ của hàm ngay trước nó, hoặc dùng lệnh hộp thoại
     let prev = null, orphan = null;
     const flush = () => { if (orphan) { issues.push("Dòng " + orphan.s + "–" + orphan.e + " nằm NGOÀI hàm " + orphan.fn + " (hàm này bị đóng ngoặc sớm ở dòng " + orphan.close + "): đoạn này sẽ chạy ngay lúc nạp file và có thể làm dừng việc nạp các lệnh phía sau."); orphan = null; } };
