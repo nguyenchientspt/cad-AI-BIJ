@@ -1975,7 +1975,7 @@
       const r = await fetch("/api/code-versions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ conversationId: conv(), msgIndex, name, code, changes }) });
       const d = await r.json();
       if (!r.ok || d.same) return;
-      versions.push({ id: d.id, msg_index: msgIndex, name, changes: JSON.stringify(changes), lines: code.split("\n").length, created_at: new Date().toISOString() });
+      versions.push({ id: d.id, msg_index: msgIndex, name, changes: JSON.stringify(changes), lines: code.split("\n").length, created_at: new Date().toISOString(), _code: code, _isNew: true });
       paint();
     } catch {}
   }
@@ -2251,4 +2251,133 @@
   new MutationObserver(() => { clearTimeout(addButtons.t); addButtons.t = setTimeout(addButtons, 400); }).observe($("messages"), { childList: true });
   addButtons();
   window.CAD_REBUILD = rebuildAt;
+})();
+
+
+/* ===== v3.7.0: Tự kiểm tra cấu trúc LISP (ngoặc, code lọt ra ngoài defun) — chạy ngay trên trình duyệt, không tốn tiền ===== */
+(() => {
+  const DLG = /^(action_tile|start_dialog|done_dialog|set_tile|get_tile|new_dialog|start_list|add_list|end_list|mode_tile)$/i;
+  function tokenize(src) {
+    const t = []; let i = 0, line = 1; const n = src.length;
+    while (i < n) {
+      const c = src[i];
+      if (c === "\n") { line++; i++; continue; }
+      if (c === ";") {
+        if (src[i + 1] === "|") { const e = src.indexOf("|;", i + 2); const end = e < 0 ? n : e + 2; for (let k = i; k < end; k++) if (src[k] === "\n") line++; i = end; continue; }
+        while (i < n && src[i] !== "\n") i++; continue;
+      }
+      if (c === '"') {
+        const l0 = line; i++; let closed = false;
+        while (i < n) { const d = src[i]; if (d === "\\") { if (src[i + 1] === "\n") line++; i += 2; continue; } if (d === "\n") line++; if (d === '"') { closed = true; i++; break; } i++; }
+        t.push({ k: "s", line: l0, closed }); continue;
+      }
+      if (c === "(" || c === ")") { t.push({ k: c, line }); i++; continue; }
+      if (/\s/.test(c)) { i++; continue; }
+      if (c === "'") { i++; continue; }
+      let j = i; while (j < n && !/[\s()";']/.test(src[j])) j++;
+      t.push({ k: "a", v: src.slice(i, j), line }); i = j;
+    }
+    return t;
+  }
+  function check(src) {
+    const issues = []; if (!src || !/\(\s*defun/i.test(src)) return issues;
+    const t = tokenize(src);
+    const badStr = t.find(x => x.k === "s" && !x.closed);
+    if (badStr) { issues.push("Chuỗi \"...\" mở ở dòng " + badStr.line + " không có dấu \" đóng — mọi thứ phía sau bị hiểu sai."); return issues; }
+    let depth = 0, top = null; const forms = [];
+    for (let i = 0; i < t.length; i++) {
+      const x = t[i];
+      if (x.k === "(") {
+        if (depth === 0) top = { start: x.line, toks: [], head: (t[i + 1] && t[i + 1].k === "a") ? t[i + 1].v : "" };
+        else if (top) top.toks.push(x);
+        depth++;
+        if (t[i + 1]?.k === "a" && /^list$/i.test(t[i + 1].v) && t[i + 2]?.k === ")" && t[i + 3]?.k === "s")
+          issues.push("Dòng " + x.line + ": `(list)` đóng ngoặc ngay nên các chuỗi phía sau không nằm trong danh sách (thường phải là `(list` rồi đóng sau chuỗi cuối).");
+      } else if (x.k === ")") {
+        depth--;
+        if (depth < 0) { issues.push("Dòng " + x.line + ": thừa dấu `)` (đóng nhiều hơn mở)."); depth = 0; continue; }
+        if (depth === 0 && top) { top.end = x.line; forms.push(top); top = null; }
+        else if (top) top.toks.push(x);
+      } else if (top) top.toks.push(x);
+    }
+    if (depth > 0 && top) issues.push((/^defun/i.test(top.head) ? "Hàm " + (top.toks[1]?.v || "") + " mở ở dòng " + top.start : "Biểu thức mở ở dòng " + top.start) + " thiếu " + depth + " dấu `)` đóng.");
+    // Code lọt ra ngoài defun: biểu thức cấp ngoài cùng dùng biến cục bộ của hàm ngay trước nó, hoặc dùng lệnh hộp thoại
+    let prev = null, orphan = null;
+    const flush = () => { if (orphan) { issues.push("Dòng " + orphan.s + "–" + orphan.e + " nằm NGOÀI hàm " + orphan.fn + " (hàm này bị đóng ngoặc sớm ở dòng " + orphan.close + "): đoạn này sẽ chạy ngay lúc nạp file và có thể làm dừng việc nạp các lệnh phía sau."); orphan = null; } };
+    for (const f of forms) {
+      if (/^defun/i.test(f.head)) {
+        flush();
+        // f.toks: [ten, "(", tham so..., "/", bien cuc bo..., ")", than ham...]
+        const tk = f.toks; const locals = new Set(); let k = 3, afterSlash = false;
+        if (tk[2] && tk[2].k === "(") for (; k < tk.length && tk[k].k !== ")"; k++) {
+          if (tk[k].v === "/") { afterSlash = true; continue; }
+          if (afterSlash && tk[k].k === "a") locals.add(tk[k].v.toLowerCase());
+        }
+        prev = { name: (tk[1] && tk[1].v) || "", locals, end: f.end }; continue;
+      }
+      const syms = f.toks.filter(x => x.k === "a").map(x => x.v.toLowerCase());
+      // bỏ biến khai báo riêng trong (lambda ( / ...)) của chính biểu thức này
+      f.toks.forEach((x, i) => { if (x.k === "a" && /^lambda$/i.test(x.v) && f.toks[i + 1]?.k === "(") { for (let j = i + 2; j < f.toks.length && f.toks[j].k !== ")"; j++) if (f.toks[j].k === "a") { const v = f.toks[j].v.toLowerCase(); let q; while ((q = syms.indexOf(v)) >= 0) syms.splice(q, 1); } } });
+      const hit = prev ? new Set(syms.filter(s => prev.locals.has(s) && s !== "*error*")) : new Set();
+      const usesLocal = hit.size >= 2;
+      const dlg = syms.some(s => DLG.test(s));
+      const errReset = f.head.toLowerCase() === "setq" && syms[1] === "*error*" && syms.includes("olderr");
+      if (orphan && prev && orphan.fn === prev.name) { if (usesLocal || dlg || errReset || hit.size) orphan.e = f.end; }
+      else if (prev && (usesLocal || dlg || errReset)) orphan = { s: f.start, e: f.end, fn: prev.name, close: prev.end };
+    }
+    flush();
+    return issues.slice(0, 8);
+  }
+  window.CAD_LISPCHECK = check;
+  const fmt = (name, iss) => "[Web tự kiểm tra cấu trúc " + name + "]\n- " + iss.join("\n- ");
+
+  // 1) Khi gửi: nếu code/tệp .lsp gửi kèm có lỗi cấu trúc → báo luôn vị trí cho AI
+  const f0 = window.fetch;
+  window.fetch = async function (input, init) {
+    try {
+      const u = typeof input === "string" ? input : input.url;
+      if (/\/api\/chat(\?|$)/.test(u) && init && typeof init.body === "string") {
+        const body = JSON.parse(init.body);
+        const notes = [];
+        const files = Array.isArray(body.textFiles) ? body.textFiles : [];
+        for (const f of files) if (/\.(lsp|mnl)$/i.test(f?.name || "")) { const iss = check(f.text || ""); if (iss.length) notes.push(fmt(f.name, iss)); }
+        if (body.editorCode && !files.some(f => f && f.text === body.editorCode)) { const iss = check(body.editorCode); if (iss.length) notes.push(fmt("code Editor", iss)); }
+        if (notes.length && typeof body.message === "string" && !body.message.includes("[Web tự kiểm tra")) {
+          body.message += "\n\n" + notes.join("\n\n") + "\nHãy sửa đúng các vị trí trên trước (đặt lại dấu ngoặc cho đúng hàm), rồi mới làm phần còn lại. Gửi lại file hoàn chỉnh.";
+          init = { ...init, body: JSON.stringify(body) };
+          try { toast("🔍 Web phát hiện lỗi cấu trúc trong code gửi kèm và đã chỉ vị trí cho AI."); } catch {}
+        }
+      }
+    } catch {}
+    return f0.call(this, input, init);
+  };
+
+  // 2) Sau khi AI gửi bản mới: kiểm tra bản mới nhất, hiện cảnh báo + tự nhờ AI sửa (tối đa 2 lần liên tiếp)
+  let autoRounds = 0;
+  const seen = new Set();
+  async function scan() {
+    const vs = (window.CAD_VER && window.CAD_VER.list()) || [];
+    const v = vs[vs.length - 1]; if (!v) return;
+    const cardEl = [...document.querySelectorAll("#messages .verCard")].pop(); if (!cardEl || cardEl.querySelector(".lispChk")) return;
+    let code; try { code = await window.CAD_VER.code(v); } catch { return; }
+    const iss = check(code);
+    const box = document.createElement("div"); box.className = "lispChk";
+    box.style.cssText = "margin-top:6px;font-size:12px;line-height:1.5";
+    if (!iss.length) { box.innerHTML = "<span style='color:#2e8b57'>✓ Web đã kiểm tra cấu trúc ngoặc: không thấy lỗi.</span>"; cardEl.append(box); autoRounds = 0; return; }
+    box.style.color = "#c0392b";
+    box.innerHTML = "⚠ <b>Bản này còn lỗi cấu trúc:</b>";
+    const ul = document.createElement("ul"); ul.style.cssText = "margin:2px 0 4px 18px;padding:0";
+    for (const s of iss) { const li = document.createElement("li"); li.textContent = s; ul.append(li); }
+    const b = document.createElement("button"); b.type = "button"; b.textContent = "🔧 Nhờ AI sửa lỗi này"; b.style.fontSize = "12px";
+    const ask = () => { const p = document.getElementById("prompt"), s = document.getElementById("send"); if (!p || !s || s.disabled) return false;
+      p.value = "Bản " + v.name + " vừa gửi còn lỗi cấu trúc (web tự kiểm tra):\n- " + iss.join("\n- ") + "\nSửa đúng các vị trí này, giữ nguyên chức năng, gửi lại file hoàn chỉnh.";
+      s.click(); return true; };
+    b.onclick = ask;
+    box.append(ul, b); cardEl.append(box);
+    if (v._isNew && !seen.has(v.id) && autoRounds < 2) {
+      seen.add(v.id);
+      setTimeout(() => { if (ask()) { autoRounds++; try { toast("🔧 Web tự nhờ AI sửa lỗi cấu trúc (lần " + autoRounds + "/2)."); } catch {} } }, 1200);
+    } else if (autoRounds >= 2) { const s = document.createElement("div"); s.textContent = "Đã tự nhờ AI sửa 2 lần chưa được — thử đổi model mạnh hơn rồi bấm nút trên."; ul.after(s); }
+  }
+  new MutationObserver(() => { clearTimeout(scan._t); scan._t = setTimeout(scan, 300); }).observe(document.getElementById("messages"), { childList: true, subtree: true });
 })();
