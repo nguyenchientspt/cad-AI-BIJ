@@ -14,7 +14,7 @@ export interface Env {
   QWEN_BASE_URL?: string;
   GLM_API_KEY?: string;
   GLM_MODEL?: string;
-  GLM_BASE_URL?: string;
+  GLM_BASE_URL?: string; MEMORY_MODEL?: string;
   GLM_VISION_MODEL?: string; ALLOW_EXPENSIVE_FALLBACK?: string; DEEPSEEK_BASE_URL?: string;
   GLM_THINKING?: string;
   GLM_STREAM?: string;
@@ -37,6 +37,7 @@ export interface Env {
   DEEPSEEK_EFFORT_FAST?: string; // muc suy nghi model nhanh (flash): mac dinh low
   MAX_MESSAGE_CHARS?: string;   // so ky tu toi da cua 1 tin nhan/file gui len (mac dinh 600000)
   MAX_TEXT_FILE_CHARS?: string; // ky tu toi da trong cac tep van ban gui rieng (mac dinh 3000000)
+  CODE_MAX_TOKENS?: string;     // tuy chon: tran dau ra khi viet code ca file (mac dinh DeepSeek 65536, GLM 32768)
   MAX_TOKENS?: string;          // tuy chon: tran do dai cau tra loi / luot (de trong = khong gioi han)
   RESTORE_FILE_CHARS?: string;  // tong ky tu tep cu tu dong gui lai moi luot (mac dinh 400000, doc lai qua cache)
   CACHE_READ_RATIO?: string;    // he so gia token doc tu cache so voi gia input (mac dinh 0.1)
@@ -51,7 +52,7 @@ export interface Env {
   USD_VND?: string;             // ty gia quy doi hien tren giao dien (mac dinh 26000 dong/USD)
   PRICES?: string;              // JSON gia USD/1 trieu token: {"model":{"in":x,"out":y}}
 }
-const APP_VERSION = "3.5.3";
+const APP_VERSION = "3.8.0";
 const CORS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: CORS });
 const now = () => new Date().toISOString();
@@ -91,6 +92,7 @@ const vnMonth = () => vnDay().slice(0, 7);
 const vnDay = (offsetDays = 0) => new Date(Date.now() + VN_MS - offsetDays * 86400000).toISOString().slice(0, 10);
 
 function priceOf(env: Env, model: string): { in: number; out: number } | null {
+  if (/^glm-/i.test(model) && /\/coding\//.test(env.GLM_BASE_URL || "")) return null; // gói Coding Plan trả trước
   try {
     const t = JSON.parse(env.PRICES || "{}");
     const key = Object.keys(t).sort((a, b) => b.length - a.length).find(k => model === k || model.startsWith(k));
@@ -142,27 +144,23 @@ const EXPLAIN_RULES =
   "Người dùng KHÔNG phải lập trình viên. Trả lời bằng tiếng Việt đời thường, thân thiện như đang tư vấn trực tiếp: nói vấn đề là gì, nguyên nhân chính, hướng xử lý và rủi ro cần lưu ý. " +
   "Thật ngắn gọn: thường 60–200 từ, tối đa 5 gạch đầu dòng hoặc 2 đoạn ngắn. Hạn chế tên hàm, tên biến, mã lệnh trong lời giải thích; nếu buộc phải nhắc thì diễn đạt bằng lời thường (ví dụ \"hàm tạo thuộc tính\") và chỉ ghi tên kỹ thuật một lần trong ngoặc. " +
   "TUYỆT ĐỐI không dán lại toàn bộ file hay đoạn code dài, không lặp lại nội dung người dùng đã gửi. Chỉ trích đoạn code ngắn thật cần thiết (tối đa khoảng 12 dòng) trong khối ```lisp, kèm 1 câu nói đoạn đó làm gì. " +
-  "Chỉ viết code đầy đủ khi người dùng nói rõ như \"viết code\", \"sửa giúp\", \"cho tôi file\"; khi đó chỉ đưa hàm cần thay đổi, trừ khi họ yêu cầu cả file. " +
+  "Chỉ viết code đầy đủ khi người dùng nói rõ như \"viết code\", \"sửa giúp\", \"cho tôi file\"; khi đó đưa TOÀN BỘ file .lsp hoàn chỉnh đã sửa trong một khối ```lisp (không gửi đoạn lẻ hay khối patch). " +
   "Nếu chưa đủ thông tin để chắc chắn thì hỏi lại đúng 1 câu ngắn thay vì đoán.";
 
 const CODE_RULES =
-  "CHẾ ĐỘ VIẾT CODE — NGẮN GỌN, XÚC TÍCH (ưu tiên hơn các quy tắc định dạng ở trên: không dùng tiêu đề ##, không dùng bảng, không chia nhiều mục). " +
-  "LUẬT SỐ 1: người dùng không biết code nên TUYỆT ĐỐI không bảo họ tự tìm, tự xóa, tự dán hay tự sửa bất kỳ dòng nào (không viết kiểu \"tìm đoạn sau và thay bằng\", \"thêm vào danh sách biến\", \"dán trước dòng…\"). Web tự áp code: mọi thay đổi với file đã có (trong Editor hoặc tệp đã gửi trong cuộc trò chuyện) chỉ được đưa dưới dạng khối ```patch SEARCH/REPLACE hoặc (defun ...) nguyên vẹn; kể cả sửa 1 dòng, thêm biến cục bộ hay thêm nhánh cond cũng phải là một cặp SEARCH/REPLACE. Không bao giờ đưa khối ```lisp chứa đoạn lẻ (không phải defun trọn vẹn). " +
-  "Người dùng KHÔNG phải lập trình viên và không đọc code. Phần chữ chỉ gồm tối đa 3–5 gạch đầu dòng ngắn bằng lời đời thường: (1) thay đổi này giúp được gì, (2) cách dùng hoặc lệnh gõ trong AutoCAD nếu có, (3) một lưu ý quan trọng nhất nếu có. Không phân tích nguyên nhân kỹ thuật dài dòng, không liệt kê tên hàm/biến trong lời giải thích. " +
-  "Sau phần chữ, đưa code trong đúng MỘT khối ```lisp. Nếu là chương trình mới thì đưa chương trình hoàn chỉnh; nếu là sửa file có sẵn thì chỉ đưa các hàm thay đổi hoặc thêm mới, trừ khi người dùng yêu cầu rõ cả file. " +
-  "QUAN TRỌNG khi sửa file có sẵn: mỗi hàm thay đổi phải là NGUYÊN VẸN một biểu thức (defun TÊN ...) từ đầu tới dấu ngoặc đóng cuối, GIỮ ĐÚNG TÊN HÀM cũ, " +
-  "không dùng \"...\" hay chú thích kiểu \"giữ nguyên phần còn lại\" bên trong hàm, không đưa đoạn lẻ nằm ngoài defun — web sẽ tự thay đúng hàm cùng tên vào file gốc và ghép thành file hoàn chỉnh. " +
-  "SỬA NHỎ TRONG HÀM DÀI (tiết kiệm token, ưu tiên hơn việc chép lại cả hàm): khi có code gốc (Editor hoặc tệp .lsp đã gửi) và chỗ cần sửa nằm trong một hàm dài hơn khoảng 30 dòng, KHÔNG chép lại cả hàm; " +
-  "hãy đưa MỘT khối ```patch gồm một hay nhiều cặp theo đúng định dạng sau (mỗi cặp một chỗ sửa, dòng @@ là BẮT BUỘC):\n@@ hàm TÊN_HÀM: thay đoạn <mô tả ngắn đoạn cũ> bằng <mô tả ngắn đoạn mới>\n<<<<<<< SEARCH\n(chép Y NGUYÊN vài dòng gốc hiện có trong Editor, đủ để duy nhất, giữ nguyên thụt đầu dòng)\n=======\n(các dòng mới thay thế)\n>>>>>>> REPLACE\n" +
-  "Dòng SEARCH phải khớp từng ký tự với code gốc, mỗi cặp chỉ chứa chỗ cần đổi cộng 1–2 dòng ngữ cảnh, các cặp không chồng lên nhau. Muốn thêm code thì SEARCH là dòng neo cạnh đó, REPLACE gồm dòng neo + code mới. " +
-  "Ngoài khối patch, trong phần trả lời liệt kê ngắn từng chỗ sửa theo dạng \"Sửa 1 – hàm X: thay đoạn … bằng …, để …\" (không ghi số dòng, web tự tính số dòng thật). Hàm ngắn, hàm mới hoặc khi người dùng đòi cả file thì vẫn dùng (defun ...) nguyên vẹn như trên. Web sẽ tự áp các chỗ sửa vào Editor. " +
-  "Hàm mới thì đặt tên mới. Ghi trong 1 gạch đầu dòng là thay/thêm hàm nào. " +
-  "Không chép lại code ngoài khối code.";
+  "CHẾ ĐỘ VIẾT CODE — LUÔN GỬI FILE HOÀN CHỈNH (ưu tiên hơn các quy tắc định dạng ở trên: không dùng tiêu đề ##, không dùng bảng, không chia nhiều mục). " +
+  "Người dùng KHÔNG phải lập trình viên và không đọc code; họ chỉ tải file về rồi nạp vào AutoCAD. Vì vậy TUYỆT ĐỐI không bảo họ tự tìm, tự xóa, tự dán hay tự sửa bất kỳ dòng nào, và KHÔNG dùng khối ```patch / SEARCH / REPLACE, KHÔNG gửi từng hàm hay từng đoạn lẻ. " +
+  "Phần chữ chỉ gồm tối đa 3–5 gạch đầu dòng ngắn bằng lời đời thường: (1) đã sửa/thêm gì và giúp được gì, (2) lệnh gõ trong AutoCAD nếu có, (3) một lưu ý quan trọng nhất nếu có. Không liệt kê tên hàm/biến dài dòng. " +
+  "Sau phần chữ, đưa TOÀN BỘ FILE .lsp HOÀN CHỈNH đã sửa trong đúng MỘT khối ```lisp duy nhất, từ dòng đầu tiên tới dòng cuối cùng của file: " +
+  "khi sửa file có sẵn (trong Editor hoặc tệp đã gửi) thì chép lại NGUYÊN VẸN mọi hàm, mọi dòng không liên quan đúng như bản gốc (giữ thứ tự, tên hàm, chú thích), chỉ thay đúng chỗ cần sửa; " +
+  "TUYỆT ĐỐI không rút gọn, không bỏ hàm, không dùng \"...\" hay chú thích kiểu \"giữ nguyên phần còn lại\", \"các hàm khác không đổi\". Chương trình mới thì viết chương trình hoàn chỉnh. " +
+  "Trước khi gửi, tự đếm lại cho khớp từng cặp ngoặc ( ) của mỗi (defun ...), mỗi chuỗi \" phải đóng, mỗi hàm gọi đủ số đối số; không để code chạy lẻ ngoài defun. " +
+  "Câu trả lời dài cũng không sao: nếu bị cắt giữa chừng, web sẽ tự yêu cầu viết tiếp. Không chép lại code ngoài khối code.";
 
 const REPLY_RULES =
   "Tin nhắn của người dùng bắt đầu bằng \"↩ Trả lời đoạn: “...”\": đó là đoạn họ chọn từ cuộc trò chuyện trước đó. " +
   "CHỈ trả lời đúng câu hỏi về đoạn trích đó, ngắn gọn, đi thẳng vào ý. Không tóm tắt lại cả cuộc trò chuyện, không phân tích lại toàn bộ file, " +
-  "không lan sang phần khác nếu người dùng không hỏi. Nếu cần sửa code: chỗ sửa trong hàm dài (>30 dòng) thì dùng khối ```patch với các cặp <<<<<<< SEARCH / ======= / >>>>>>> REPLACE (SEARCH chép y nguyên vài dòng gốc trong Editor); hàm ngắn thì đưa NGUYÊN VẸN (defun ...) giữ đúng tên hàm cũ. Không chép lại cả file, không đưa đoạn lẻ. " +
+  "không lan sang phần khác nếu người dùng không hỏi. Nếu cần sửa code thì đưa TOÀN BỘ FILE .lsp hoàn chỉnh đã sửa trong đúng một khối ```lisp (giữ nguyên mọi hàm khác), không dùng khối patch, không đưa đoạn lẻ. " +
   "Không chép lại đoạn trích.";
 
 const IMAGE_MEMORY_RULES =
@@ -245,12 +243,18 @@ async function buildMemory(env: Env, conversationId: string, history: Msg[], pre
   }
   const body = (summary ? "BẢN TÓM TẮT CŨ:\n" + summary + "\n\n" : "") + "CÁC TIN CẦN TÓM TẮT THÊM:\n" +
     fresh.map(m => (m.role === "user" ? "NGƯỜI DÙNG: " : "AI: ") + String(m.content).slice(0, 6000)).join("\n\n");
-  const order = [env.MEMORY_PROVIDER || "", "deepseek", "glm", "qwen", ...(env.ALLOW_EXPENSIVE_FALLBACK === "1" ? [preferProvider, "openai", "claude"] : [])].filter((x, i, a) => x && a.indexOf(x) === i);
+  const glmPlan = /\/coding\//.test(env.GLM_BASE_URL || "");
+  const order = [env.MEMORY_PROVIDER || (glmPlan ? "glm" : ""), "deepseek", "glm", "qwen", ...(env.ALLOW_EXPENSIVE_FALLBACK === "1" ? [preferProvider, "openai", "claude"] : [])].filter((x, i, a) => x && a.indexOf(x) === i);
   for (const pid of order) {
     const pv = getProv(env, pid);
     if (!pv || !isConfigured(pv)) continue;
     try {
-      const r = await providerCall(env, pid, pid === preferProvider ? "" : "", [{ role: "system", content: MEMORY_PROMPT }, { role: "user", content: body }], signal, 4000);
+      const mm = [{ role: "system", content: MEMORY_PROMPT }, { role: "user", content: body }];
+      let r: any;
+      if (pid === "glm") {
+        try { r = await providerCall(env, pid, env.MEMORY_MODEL || "glm-5.3-flash", mm, signal, 4000); }
+        catch (e: any) { if (signal?.aborted) throw e; r = await providerCall(env, pid, "", mm, signal, 4000); }
+      } else r = await providerCall(env, pid, "", mm, signal, 4000);
       const t = String(r.text || "").trim();
       if (t.length < 40) continue;
       const coveredN = (row && coveredIdx >= 0 ? Number(row.covered_n) || 0 : 0) + fresh.length;
@@ -448,6 +452,8 @@ async function providerLimitError(env: Env, provider: string) {
 
 async function recordUsage(env: Env, provider: string, model: string, u: Usage | null) {
   if (!u) return;
+  // Gói GLM Coding Plan (trả trước theo tháng): không tính tiền theo token, chỉ đếm token
+  if (provider === "glm" && /\/coding\//.test(env.GLM_BASE_URL || "")) u = { ...u, cost_usd: 0 };
   await ensureUsage(env);
   await env.DB.prepare(
     "INSERT INTO usage_log(day,provider,model,requests,input_tokens,output_tokens,cost_usd) VALUES(?,?,?,1,?,?,?) " +
@@ -771,7 +777,7 @@ function getProv(env: Env, id: string): Prov | null {
   };
   if (id === "glm") return {
     kind: "openai", label: "GLM (Z.ai)", base: (env.GLM_BASE_URL || "https://api.z.ai/api/paas/v4").replace(/\/+$/, ""), key: env.GLM_API_KEY || "",
-    def: env.GLM_MODEL || "glm-5.2", fallback: ["glm-5.4", "glm-5.3", "glm-5v-turbo", "glm-5.2", "glm-5.1"]
+    def: env.GLM_MODEL || (/\/coding\//.test(env.GLM_BASE_URL || "") ? "glm-5.4" : "glm-5.2"), fallback: ["glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5v-turbo", "glm-5.2", "glm-5.1"]
   };
   if (id === "openai") return {
     kind: "openai", label: "ChatGPT (OpenAI)", base: (env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, ""), key: env.OPENAI_API_KEY || "",
@@ -839,6 +845,9 @@ async function providerCall(env: Env, provider: string, modelWanted: string, mes
   const model = okModel(modelWanted) ? modelWanted : p.def;
   let maxTok = num(env.MAX_TOKENS, 0); // 0 = khong gioi han (Claude API bat buoc co so nen dung 16384)
   if (capTok > 0) maxTok = maxTok > 0 ? Math.min(maxTok, capTok) : capTok; // che do Giai thich: chan tra loi qua dai
+  // v3.8.0: chế độ viết code gửi cả file → nâng trần đầu ra (mặc định của DeepSeek chỉ ~8k token, không đủ cho file 1000 dòng)
+  if (!maxTok && capTok === 0 && (provider === "deepseek" || provider === "glm")) maxTok = num(env.CODE_MAX_TOKENS, provider === "deepseek" ? 65536 : 32768);
+  let maxTokAuto = !num(env.MAX_TOKENS, 0) && capTok === 0;
 
   let resp: Response;
   let preParsed: any = null;
@@ -976,6 +985,11 @@ async function providerCall(env: Env, provider: string, modelWanted: string, mes
         const c0 = peekJ?.choices?.[0];
         if (c0 && !c0.message?.content && c0.finish_reason === "length") { glmNoThink = true; continue; }
       }
+      if (!resp.ok && resp.status === 400 && maxTokAuto && maxTok && tries < 3) {
+        // Nhà cung cấp không nhận trần token tự đặt → gửi lại không kèm max_tokens
+        const pk = await resp.clone().text();
+        if (/max_?(completion_)?tokens|output.?length|too large|maximum/i.test(pk)) { maxTok = 0; maxTokAuto = false; continue; }
+      }
       if (resp.ok || resp.status !== 400 || !dsThink || tries > 0) break;
       const peek = await resp.clone().text();
       if (!/thinking|reasoning/i.test(peek)) break;
@@ -996,6 +1010,7 @@ async function providerCall(env: Env, provider: string, modelWanted: string, mes
       detail = "máy chủ " + p.label + " trả trang lỗi HTML (" + ttl + ") — thường do tường lửa của nhà cung cấp chặn yêu cầu quá lớn (file dài + ảnh) hoặc tạm thời quá tải. Thử gửi lại, bỏ bớt ảnh/tệp, hoặc mở cuộc trò chuyện mới";
     }
     if (/^error code: 52[0-9]/i.test(String(detail))) detail += " (nhà cung cấp xử lý quá lâu hoặc tạm lỗi — thử gửi lại)";
+    if (/^error code: 10\d\d/i.test(String(detail))) { let h = ""; try { h = new URL(p.base).host; } catch { h = p.base; } detail += " (Cloudflare chặn khi gọi tới " + h + ")"; }
     const money = resp.status === 402 || /insufficient|balance|quota|credit|billing|exceeded/i.test(String(detail));
     const hasImg = messages.some(m => Array.isArray(m.content)) && /image|vision|media|content type|multimodal/i.test(String(detail));
     const badKey = resp.status === 401 || /invalid.*(api.?key|x-api-key)|authentication|unauthori[sz]ed/i.test(String(detail));
@@ -1125,6 +1140,18 @@ async function executeChat(env: Env, plan: ChatPlan, signal?: AbortSignal, isCan
   try {
     result = await providerCall(env, provider, plan.wantModel, plan.messages, signal, plan.capTok);
   } catch (e: any) {
+    // Gói Lite (Coding Plan): Z.ai từ chối key/hết hạn mức/chặn ngoài công cụ hỗ trợ → lượt này tự chuyển sang DeepSeek (rẻ), không đụng Claude/OpenAI.
+    const planRejected = provider === "glm" &&
+      /HTTP 4(01|03|29)|HTTP 5\d\d|timeout|timed out|overload|busy|high traffic|fetch failed|\b(1001|1002|1003|1113|1210|1211|1301|1302|1303|1304|1305|1308|1309|1310)\b|insufficient|quota|rate.?limit|unauthor|forbidden|not supported|usage limit|coding plan/i.test(String(e?.message || e));
+    if (planRejected && !signal?.aborted) {
+      const dp = getProv(env, "deepseek");
+      if (dp && isConfigured(dp)) {
+        result = await providerCall(env, "deepseek", "", plan.messages, signal, plan.capTok);
+        usedProvider = "deepseek";
+        slimNote = "Gói Z.ai Lite không nhận yêu cầu này (" + String(e?.message || e).replace(/\s+/g, " ").slice(0, 120) + ") nên lượt này web tự chuyển sang DeepSeek.";
+      }
+    }
+    if (!result) {
     if (!retryable(e) || signal?.aborted) throw e;
     let lastErr = e;
     for (const stage of [1, 2, 3]) {
@@ -1152,6 +1179,31 @@ async function executeChat(env: Env, plan: ChatPlan, signal?: AbortSignal, isCan
       }
       if (!result) throw new Error(String(lastErr?.message || lastErr) + " (đã thử 4 lần với gói " + sizes.map(n => Math.round(n / 1000) + "k").join(" → ") + " ký tự)");
     }
+    }
+  }
+  // v3.8.0: file dài bị cắt giữa khối ```lisp → tự hỏi viết tiếp (tối đa 4 lần) rồi nối lại thành một câu trả lời
+  for (let round = 0; result?.truncated && plan.capTok === 0 && round < 4 && !signal?.aborted; round++) {
+    const txt = String(result.text || "");
+    if (((txt.match(/```/g) || []).length % 2) === 0) break; // khối code đã đóng → không cần viết tiếp
+    const tail = txt.split("\n").slice(-3).join("\n");
+    const contMsgs: any[] = [...plan.messages, { role: "assistant", content: txt },
+      { role: "user", content: "Câu trả lời vừa rồi bị cắt giữa khối code. Hãy VIẾT TIẾP đúng từ chỗ dừng (3 dòng cuối đã viết là:\n" + tail + "\n). Chỉ xuất phần code còn lại, KHÔNG chào, KHÔNG giải thích, KHÔNG mở lại ```lisp, KHÔNG lặp lại phần đã viết; viết tới hết file rồi đóng khối bằng ```." }];
+    let more: any;
+    try { more = await providerCall(env, usedProvider, usedProvider === provider ? plan.wantModel : "", contMsgs, signal, 0); }
+    catch (e) { break; }
+    let add = String(more?.text || "").replace(/^\s*```(?:lisp|autolisp|lsp)?[ \t]*\r?\n/i, "");
+    // bỏ phần lặp lại ở chỗ nối (AI hay chép lại vài dòng cuối)
+    let cut = 0;
+    for (let k = Math.min(600, txt.length, add.length); k >= 8; k--) { if (txt.endsWith(add.slice(0, k))) { cut = k; break; } }
+    if (!cut) { const lastLine = txt.split("\n").pop() || ""; const firstLines = add.split("\n"); if (lastLine.trim() && firstLines[0].trim() === lastLine.trim()) cut = firstLines[0].length + 1; }
+    add = add.slice(cut);
+    const join = txt.endsWith("\n") || add.startsWith("\n") ? "" : (/^\s*\(/.test(add) && /\)\s*$/.test(txt) ? "\n" : "");
+    const u1 = result.usage || {}, u2 = more?.usage || {};
+    const sumU: any = { ...u1 };
+    for (const key of ["input_tokens", "output_tokens", "total_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]) if (u1[key] != null || u2[key] != null) sumU[key] = (Number(u1[key]) || 0) + (Number(u2[key]) || 0);
+    sumU.cost_usd = (u1.cost_usd == null && u2.cost_usd == null) ? null : (Number(u1.cost_usd) || 0) + (Number(u2.cost_usd) || 0);
+    result = { ...result, text: txt + join + add, truncated: !!more?.truncated, usage: result.usage || more?.usage ? sumU : null };
+    slimNote = [slimNote, "File dài nên web đã tự yêu cầu AI viết tiếp " + (round + 1) + " lần và nối lại."].filter(Boolean).join(" ");
   }
   if (isCanceled && await isCanceled()) throw new DOMException("Đã dừng.", "AbortError");
   const stamp = now();
@@ -1531,7 +1583,7 @@ export default {
         return new Response(fileResponse.body,{
           headers:{
             "content-type":file.mime_type||"application/octet-stream",
-            "content-disposition":"attachment; filename=\""+fallback+"\"; filename*=UTF-8''"+encodeURIComponent(file.name),
+            "content-disposition":(/^image\//.test(file.mime_type||"")&&!url.searchParams.has("dl")?"inline":"attachment")+"; filename=\""+fallback+"\"; filename*=UTF-8''"+encodeURIComponent(file.name),
             "cache-control":"private, no-store","x-content-type-options":"nosniff"
           }
         });
@@ -1996,7 +2048,7 @@ export default {
         return new Response(object.body,{
           headers:{
             "content-type":file.mime_type || "application/octet-stream",
-            "content-disposition":"attachment; filename=\""+fallbackName+"\"; filename*=UTF-8''"+encodedName,
+            "content-disposition":(/^image\//.test(file.mime_type||"")&&!url.searchParams.has("dl")?"inline":"attachment")+"; filename=\""+fallbackName+"\"; filename*=UTF-8''"+encodedName,
             "cache-control":"private, no-store",
             "x-content-type-options":"nosniff"
           }
