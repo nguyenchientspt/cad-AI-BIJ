@@ -14,7 +14,7 @@ export interface Env {
   QWEN_BASE_URL?: string;
   GLM_API_KEY?: string;
   GLM_MODEL?: string;
-  GLM_BASE_URL?: string; MEMORY_MODEL?: string;
+  GLM_BASE_URL?: string;
   GLM_VISION_MODEL?: string; ALLOW_EXPENSIVE_FALLBACK?: string; DEEPSEEK_BASE_URL?: string;
   GLM_THINKING?: string;
   GLM_STREAM?: string;
@@ -51,7 +51,7 @@ export interface Env {
   USD_VND?: string;             // ty gia quy doi hien tren giao dien (mac dinh 26000 dong/USD)
   PRICES?: string;              // JSON gia USD/1 trieu token: {"model":{"in":x,"out":y}}
 }
-const APP_VERSION = "3.7.1";
+const APP_VERSION = "3.5.3";
 const CORS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: CORS });
 const now = () => new Date().toISOString();
@@ -91,7 +91,6 @@ const vnMonth = () => vnDay().slice(0, 7);
 const vnDay = (offsetDays = 0) => new Date(Date.now() + VN_MS - offsetDays * 86400000).toISOString().slice(0, 10);
 
 function priceOf(env: Env, model: string): { in: number; out: number } | null {
-  if (/^glm-/i.test(model) && /\/coding\//.test(env.GLM_BASE_URL || "")) return null; // gói Coding Plan trả trước
   try {
     const t = JSON.parse(env.PRICES || "{}");
     const key = Object.keys(t).sort((a, b) => b.length - a.length).find(k => model === k || model.startsWith(k));
@@ -246,18 +245,12 @@ async function buildMemory(env: Env, conversationId: string, history: Msg[], pre
   }
   const body = (summary ? "BẢN TÓM TẮT CŨ:\n" + summary + "\n\n" : "") + "CÁC TIN CẦN TÓM TẮT THÊM:\n" +
     fresh.map(m => (m.role === "user" ? "NGƯỜI DÙNG: " : "AI: ") + String(m.content).slice(0, 6000)).join("\n\n");
-  const glmPlan = /\/coding\//.test(env.GLM_BASE_URL || "");
-  const order = [env.MEMORY_PROVIDER || (glmPlan ? "glm" : ""), "deepseek", "glm", "qwen", ...(env.ALLOW_EXPENSIVE_FALLBACK === "1" ? [preferProvider, "openai", "claude"] : [])].filter((x, i, a) => x && a.indexOf(x) === i);
+  const order = [env.MEMORY_PROVIDER || "", "deepseek", "glm", "qwen", ...(env.ALLOW_EXPENSIVE_FALLBACK === "1" ? [preferProvider, "openai", "claude"] : [])].filter((x, i, a) => x && a.indexOf(x) === i);
   for (const pid of order) {
     const pv = getProv(env, pid);
     if (!pv || !isConfigured(pv)) continue;
     try {
-      const mm = [{ role: "system", content: MEMORY_PROMPT }, { role: "user", content: body }];
-      let r: any;
-      if (pid === "glm") {
-        try { r = await providerCall(env, pid, env.MEMORY_MODEL || "glm-5.3-flash", mm, signal, 4000); }
-        catch (e: any) { if (signal?.aborted) throw e; r = await providerCall(env, pid, "", mm, signal, 4000); }
-      } else r = await providerCall(env, pid, "", mm, signal, 4000);
+      const r = await providerCall(env, pid, pid === preferProvider ? "" : "", [{ role: "system", content: MEMORY_PROMPT }, { role: "user", content: body }], signal, 4000);
       const t = String(r.text || "").trim();
       if (t.length < 40) continue;
       const coveredN = (row && coveredIdx >= 0 ? Number(row.covered_n) || 0 : 0) + fresh.length;
@@ -455,8 +448,6 @@ async function providerLimitError(env: Env, provider: string) {
 
 async function recordUsage(env: Env, provider: string, model: string, u: Usage | null) {
   if (!u) return;
-  // Gói GLM Coding Plan (trả trước theo tháng): không tính tiền theo token, chỉ đếm token
-  if (provider === "glm" && /\/coding\//.test(env.GLM_BASE_URL || "")) u = { ...u, cost_usd: 0 };
   await ensureUsage(env);
   await env.DB.prepare(
     "INSERT INTO usage_log(day,provider,model,requests,input_tokens,output_tokens,cost_usd) VALUES(?,?,?,1,?,?,?) " +
@@ -780,7 +771,7 @@ function getProv(env: Env, id: string): Prov | null {
   };
   if (id === "glm") return {
     kind: "openai", label: "GLM (Z.ai)", base: (env.GLM_BASE_URL || "https://api.z.ai/api/paas/v4").replace(/\/+$/, ""), key: env.GLM_API_KEY || "",
-    def: env.GLM_MODEL || (/\/coding\//.test(env.GLM_BASE_URL || "") ? "glm-5.4" : "glm-5.2"), fallback: ["glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5v-turbo", "glm-5.2", "glm-5.1"]
+    def: env.GLM_MODEL || "glm-5.2", fallback: ["glm-5.4", "glm-5.3", "glm-5v-turbo", "glm-5.2", "glm-5.1"]
   };
   if (id === "openai") return {
     kind: "openai", label: "ChatGPT (OpenAI)", base: (env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, ""), key: env.OPENAI_API_KEY || "",
@@ -1005,7 +996,6 @@ async function providerCall(env: Env, provider: string, modelWanted: string, mes
       detail = "máy chủ " + p.label + " trả trang lỗi HTML (" + ttl + ") — thường do tường lửa của nhà cung cấp chặn yêu cầu quá lớn (file dài + ảnh) hoặc tạm thời quá tải. Thử gửi lại, bỏ bớt ảnh/tệp, hoặc mở cuộc trò chuyện mới";
     }
     if (/^error code: 52[0-9]/i.test(String(detail))) detail += " (nhà cung cấp xử lý quá lâu hoặc tạm lỗi — thử gửi lại)";
-    if (/^error code: 10\d\d/i.test(String(detail))) { let h = ""; try { h = new URL(p.base).host; } catch { h = p.base; } detail += " (Cloudflare chặn khi gọi tới " + h + ")"; }
     const money = resp.status === 402 || /insufficient|balance|quota|credit|billing|exceeded/i.test(String(detail));
     const hasImg = messages.some(m => Array.isArray(m.content)) && /image|vision|media|content type|multimodal/i.test(String(detail));
     const badKey = resp.status === 401 || /invalid.*(api.?key|x-api-key)|authentication|unauthori[sz]ed/i.test(String(detail));
@@ -1135,18 +1125,6 @@ async function executeChat(env: Env, plan: ChatPlan, signal?: AbortSignal, isCan
   try {
     result = await providerCall(env, provider, plan.wantModel, plan.messages, signal, plan.capTok);
   } catch (e: any) {
-    // Gói Lite (Coding Plan): Z.ai từ chối key/hết hạn mức/chặn ngoài công cụ hỗ trợ → lượt này tự chuyển sang DeepSeek (rẻ), không đụng Claude/OpenAI.
-    const planRejected = provider === "glm" &&
-      /HTTP 4(01|03|29)|HTTP 5\d\d|timeout|timed out|overload|busy|high traffic|fetch failed|\b(1001|1002|1003|1113|1210|1211|1301|1302|1303|1304|1305|1308|1309|1310)\b|insufficient|quota|rate.?limit|unauthor|forbidden|not supported|usage limit|coding plan/i.test(String(e?.message || e));
-    if (planRejected && !signal?.aborted) {
-      const dp = getProv(env, "deepseek");
-      if (dp && isConfigured(dp)) {
-        result = await providerCall(env, "deepseek", "", plan.messages, signal, plan.capTok);
-        usedProvider = "deepseek";
-        slimNote = "Gói Z.ai Lite không nhận yêu cầu này (" + String(e?.message || e).replace(/\s+/g, " ").slice(0, 120) + ") nên lượt này web tự chuyển sang DeepSeek.";
-      }
-    }
-    if (!result) {
     if (!retryable(e) || signal?.aborted) throw e;
     let lastErr = e;
     for (const stage of [1, 2, 3]) {
@@ -1173,7 +1151,6 @@ async function executeChat(env: Env, plan: ChatPlan, signal?: AbortSignal, isCan
         } catch (e3: any) { if (signal?.aborted) throw e3; }
       }
       if (!result) throw new Error(String(lastErr?.message || lastErr) + " (đã thử 4 lần với gói " + sizes.map(n => Math.round(n / 1000) + "k").join(" → ") + " ký tự)");
-    }
     }
   }
   if (isCanceled && await isCanceled()) throw new DOMException("Đã dừng.", "AbortError");
@@ -1554,7 +1531,7 @@ export default {
         return new Response(fileResponse.body,{
           headers:{
             "content-type":file.mime_type||"application/octet-stream",
-            "content-disposition":(/^image\//.test(file.mime_type||"")&&!url.searchParams.has("dl")?"inline":"attachment")+"; filename=\""+fallback+"\"; filename*=UTF-8''"+encodeURIComponent(file.name),
+            "content-disposition":"attachment; filename=\""+fallback+"\"; filename*=UTF-8''"+encodeURIComponent(file.name),
             "cache-control":"private, no-store","x-content-type-options":"nosniff"
           }
         });
@@ -2019,7 +1996,7 @@ export default {
         return new Response(object.body,{
           headers:{
             "content-type":file.mime_type || "application/octet-stream",
-            "content-disposition":(/^image\//.test(file.mime_type||"")&&!url.searchParams.has("dl")?"inline":"attachment")+"; filename=\""+fallbackName+"\"; filename*=UTF-8''"+encodedName,
+            "content-disposition":"attachment; filename=\""+fallbackName+"\"; filename*=UTF-8''"+encodedName,
             "cache-control":"private, no-store",
             "x-content-type-options":"nosniff"
           }
