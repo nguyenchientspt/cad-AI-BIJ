@@ -286,7 +286,7 @@ for(const c of cands){const bDefs=defunMap(c.text);let hit=0;for(const k of pDef
 if(!best){let fb=null;for(const c of cands){const bDefs=defunMap(c.text);if(!bDefs.size)continue;if(!fb||c.pri>fb.pri||(c.pri===fb.pri&&c.text.length>fb.text.length))fb={...c,bDefs,hit:0,score:0}}best=fb}
 if(!best)return null;
 // Neu doan tra ve gan nhu la ca file thi thay toan bo
-if(best.bDefs.size&&best.hit>=Math.max(2,Math.ceil(best.bDefs.size*.8))&&patch.length>=best.text.length*.6)return{code:patch.trim()+'\n',name:best.name,mode:'full',replaced:[],added:[],base:best.text};
+if(best.bDefs.size&&best.hit>=Math.max(2,Math.ceil(best.bDefs.size*.8))&&patch.length>=best.text.length*.6){let full=patch.trim()+'\n';const kept=[];for(const [k,v] of best.bDefs){if(pDefs.has(k))continue;const t=typeof v==='string'?v:(v&&v.text!=null?v.text:(v&&v.start!=null?best.text.slice(v.start,v.end):''));if(t&&t.trim()){full+='\n'+t.trim()+'\n';kept.push(k)}}return{code:full,name:best.name,mode:'full',replaced:[],added:[],kept,base:best.text}}
 let code=best.text;const replaced=[],added=[];const edits=[];
 for(const [k,f] of pDefs){const old=best.bDefs.get(k);if(old)edits.push({s:old.s,e:old.e,text:f.text,k})}
 edits.sort((a,b)=>b.s-a.s);for(const ed of edits){code=code.slice(0,ed.s)+ed.text+code.slice(ed.e);replaced.push(ed.k)}
@@ -313,7 +313,7 @@ const frags=[...String(reply).matchAll(/```([\w-]*)[ \t]*\r?\n([\s\S]*?)```/g)].
 const curNow=$('code').value,hasBase=(curNow&&!/^;; Vùng code AutoLISP/.test(curNow.trim()))||(()=>{try{return lispCandidates().some(c=>c.pri<4)}catch(e){return false}})();
 let mg=null;try{mg=mergeLispPatch(allLispBlocks(reply)||code)}catch(e){mg=null}
 if(frags.length&&hasBase){if(mg){$('code').value=mg.code;window.CAD_CODE_NAME=mg.name;window.CAD_LISP_FILES.set(mg.name,mg.code);updateChars()}offerAutoPatch(frags.length);return}
-if(mg){$('code').value=mg.code;window.CAD_CODE_NAME=mg.name;window.CAD_LISP_FILES.set(mg.name,mg.code);toast(mg.mode==='full'?('Đã cập nhật toàn bộ file '+mg.name+'. Bấm Tải .LSP để lấy file.'):('✅ Đã ghép vào '+mg.name+': thay '+mg.replaced.length+' hàm'+(mg.added.length?', thêm '+mg.added.length+' hàm mới':'')+'. Bấm Tải .LSP để lấy file hoàn chỉnh.'))}else{$('code').value=code}updateChars();if(mq.matches&&document.body.dataset.tab!=='code')$('tabCode').classList.add('dot')}
+if(mg){$('code').value=mg.code;window.CAD_CODE_NAME=mg.name;window.CAD_LISP_FILES.set(mg.name,mg.code);toast(mg.mode==='full'?('Đã cập nhật toàn bộ file '+mg.name+(mg.kept&&mg.kept.length?' (AI bỏ sót '+mg.kept.length+' hàm nên web đã giữ lại bản cũ: '+mg.kept.join(', ')+')':'')+'. Bấm Tải .LSP để lấy file.'):('✅ Đã ghép vào '+mg.name+': thay '+mg.replaced.length+' hàm'+(mg.added.length?', thêm '+mg.added.length+' hàm mới':'')+'. Bấm Tải .LSP để lấy file hoàn chỉnh.'))}else{$('code').value=code}updateChars();if(mq.matches&&document.body.dataset.tab!=='code')$('tabCode').classList.add('dot')}
 updateChars();
 $('dateLabel').textContent=new Intl.DateTimeFormat('vi-VN',{dateStyle:'full',timeZone:'Asia/Ho_Chi_Minh'}).format(new Date());
 let PROV=[];
@@ -509,7 +509,7 @@ $('sideHide').onclick=()=>setLY({hideSide:true});$('hideCode').onclick=()=>setLY
 $('btnShowCode').onclick=()=>setLY({hideCode:!LY.hideCode});
 $('btnFocus').onclick=()=>{const on=!(LY.hideSide&&LY.hideCode);setLY({hideSide:on,hideCode:on})};
 applyLayout();
-const UI_VER='3.5.6';
+const UI_VER='3.8.0';
 async function checkVer(){const el=$('verStatus');try{const d=await api('/api/health');if(d.version===UI_VER){el.textContent='Phiên bản '+UI_VER+' · lịch sử D1, tệp Dropbox ✓';el.style.color='#65d6a2'}else{el.textContent='⚠ Giao diện '+UI_VER+' nhưng máy chủ'+(d.version?' là '+d.version:' CHƯA cập nhật');el.style.color='#ffb86b'}}catch{el.textContent='⚠ Chưa kết nối được máy chủ';el.style.color='#ffb86b'}}
 initProviders();loadUsage();checkVer();
 loadHistory().catch(e=>toast('Chưa kết nối server: '+e.message));
