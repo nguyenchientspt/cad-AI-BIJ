@@ -54,7 +54,7 @@ export interface Env {
   USD_VND?: string;             // ty gia quy doi hien tren giao dien (mac dinh 26000 dong/USD)
   PRICES?: string;              // JSON gia USD/1 trieu token: {"model":{"in":x,"out":y}}
 }
-const APP_VERSION = "3.9.4";
+const APP_VERSION = "3.9.5";
 const CORS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: CORS });
 const now = () => new Date().toISOString();
@@ -1348,7 +1348,8 @@ async function runAgent(env: Env, plan: ChatPlan, signal: AbortSignal | undefine
   const msgs: Msg[] = plan.messages.filter(m => !(m.role === "system" && m.content === CODE_RULES));
   msgs.splice(msgs.length - 1, 0, { role: "system", grp: "dyn", content: AGENT_RULES + "\nFILE ĐANG SỬA: " + name + " (" + agentLines(base).length + " dòng)." } as any);
   const baseIssues = new Set(lispCheck(base));
-  let r: any = await call(msgs, false, t0 + 8 * MIN);
+  // v3.9.5: lượt sửa đầu tiên tắt suy nghĩ (chỉ gửi chỗ sửa, web kiểm tra bằng máy) và đặt hạn ngắn cho GLM (4 phút) rồi chuyển DeepSeek
+  let r: any = await call(msgs, true, t0 + (prov === "glm" ? 4 : 8) * MIN);
   let usage = r.usage; const firstText = String(r.text || "");
   let ap = agentApply(base, firstText);
   if (!ap.touched) return { result: r, provider: prov, note, agent: false };
