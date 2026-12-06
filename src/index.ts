@@ -54,7 +54,7 @@ export interface Env {
   USD_VND?: string;             // ty gia quy doi hien tren giao dien (mac dinh 26000 dong/USD)
   PRICES?: string;              // JSON gia USD/1 trieu token: {"model":{"in":x,"out":y}}
 }
-const APP_VERSION = "3.9.3";
+const APP_VERSION = "3.9.4";
 const CORS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: CORS });
 const now = () => new Date().toISOString();
@@ -223,7 +223,7 @@ async function ensureMemory(env: Env) {
 }
 // Trả về { history rút gọn, memMsg (khối tóm tắt) , note } — chỉ kích hoạt khi lịch sử dài
 async function buildMemory(env: Env, conversationId: string, history: Msg[], preferProvider: string, signal?: AbortSignal):
-  Promise<{ history: Msg[]; memMsg: Msg | null; note: string }> {
+  Promise<{ history: Msg[]; memMsg: Msg | null; note: string; usage?: any }> {
   const trigChars = num(env.MEMORY_TRIGGER_CHARS, 40000), trigMsgs = num(env.MEMORY_TRIGGER_MSGS, 16), keepN = num(env.MEMORY_KEEP_MSGS, 6);
   const total = history.reduce((n, m) => n + String(m.content).length, 0);
   if (env.MEMORY === "0" || !conversationId || (total <= trigChars && history.length <= trigMsgs) || history.length <= keepN) return { history, memMsg: null, note: "" };
@@ -272,7 +272,7 @@ async function buildMemory(env: Env, conversationId: string, history: Msg[], pre
       await env.DB.prepare("INSERT INTO conv_memory(conversation_id,summary,covered_fp,covered_n,updated_at,made_by) VALUES(?,?,?,?,?,?) ON CONFLICT(conversation_id) DO UPDATE SET made_by=excluded.made_by,summary=excluded.summary,covered_fp=excluded.covered_fp,covered_n=excluded.covered_n,updated_at=excluded.updated_at")
         .bind(conversationId, t.slice(0, 8000), fp(String(old[old.length - 1].content)), coveredN, now(), pv.label + " " + (r.model || "")).run();
       try { await recordUsage(env, pid, r.model, r.usage); } catch {}
-      return { history: recent, memMsg: memBlock(t), note: "🧠 vừa tóm tắt " + coveredN + " tin cũ (" + pv.label + " " + (r.model || "") + ")" };
+      return { history: recent, memMsg: memBlock(t), usage: r.usage ? { ...r.usage, model: r.model || "", label: pv.label } : null, note: "🧠 vừa tóm tắt " + coveredN + " tin cũ (" + pv.label + " " + (r.model || "") + ")" };
     } catch (e: any) { if (signal?.aborted) throw e; }
   }
   // Không tóm tắt được → dùng bản cũ nếu có, không thì giữ lịch sử như trước
@@ -1086,7 +1086,7 @@ async function providerCall(env: Env, provider: string, modelWanted: string, mes
 type ChatPlan = {
   provider: string; wantModel: string; conversationId: string; editFromMessageId: string; editIsFirst: boolean;
   userText: string; historyContent: string; receipts: any[]; persist: boolean; capTok: number;
-  requestedAt: string; title: string; messages: Msg[]; memNote?: string; agentCode?: string; agentName?: string; imagesMem: { name: string; mime: string; data: string }[];
+  requestedAt: string; title: string; messages: Msg[]; memNote?: string; memUsage?: any; agentCode?: string; agentName?: string; imagesMem: { name: string; mime: string; data: string }[];
 };
 // v3.4.5: luu ban nen gon cac anh vua gui vao D1 sau khi tin nhan da duoc luu thanh cong
 async function saveChatImages(env: Env, conversationId: string, messageId: string, mem: { name: string; mime: string; data: string }[], stamp: string) {
@@ -1514,9 +1514,9 @@ async function executeChat(env: Env, plan: ChatPlan, signal?: AbortSignal, isCan
             await env.DB.batch([update,saveUser,saveAssistant]);
             await saveChatImages(env,conversationId,userMessageId,plan.imagesMem,stamp);
           }
-          return {reply:result.text,model:result.model,usage:result.usage,truncated:result.truncated,persisted:true,messages:{user_id:userMessageId,assistant_id:assistantMessageId},usd_vnd:num(env.USD_VND,26000),files:receipts,file_warning:[fileWarning,slimNote].filter(Boolean).join(' · '),memory_note:plan.memNote||''};
+          return {reply:result.text,model:result.model,usage:result.usage,truncated:result.truncated,persisted:true,messages:{user_id:userMessageId,assistant_id:assistantMessageId},usd_vnd:num(env.USD_VND,26000),files:receipts,file_warning:[fileWarning,slimNote].filter(Boolean).join(' · '),memory_note:plan.memNote||'',memory_usage:plan.memUsage||null};
         }
-        return {reply:result.text,model:result.model,usage:result.usage,truncated:result.truncated,persisted:false,messages:null,usd_vnd:num(env.USD_VND,26000),files:receipts,file_warning:[fileWarning,slimNote].filter(Boolean).join(' · '),memory_note:plan.memNote||''};
+        return {reply:result.text,model:result.model,usage:result.usage,truncated:result.truncated,persisted:false,messages:null,usd_vnd:num(env.USD_VND,26000),files:receipts,file_warning:[fileWarning,slimNote].filter(Boolean).join(' · '),memory_note:plan.memNote||'',memory_usage:plan.memUsage||null};
 }
 
 async function enqueueJob(env: Env, plan: ChatPlan, requestId: string): Promise<Response> {
@@ -2563,7 +2563,7 @@ export default {
         const persist = body.persist !== false;
         if (!userText) return json({error:"Nội dung yêu cầu đang trống."},400);
         if (!conversationId) return json({error:"Thiếu mã hội thoại."},400);
-        const mem = await buildMemory(env, conversationId, fullHistory, provider, request.signal).catch(() => ({ history: fullHistory, memMsg: null as Msg | null, note: "" }));
+        const mem = await buildMemory(env, conversationId, fullHistory, provider, request.signal).catch(() => ({ history: fullHistory, memMsg: null as Msg | null, note: "", usage: null as any }));
         const history = mem.history;
 
         const exists = await env.DB.prepare("SELECT id FROM conversations WHERE id=?")
@@ -2634,7 +2634,7 @@ export default {
           requestedAt: now(),
           title: userText.replace(/\s+/g," ").slice(0,60) || "Yêu cầu",
           imagesMem: memImages,
-          memNote: mem.note,
+          memNote: mem.note, memUsage: (mem as any).usage || null,
           messages: [
           system,
           { role:"system", content:"Trong câu trả lời, hãy nêu ngắn gọn cách tiếp cận hoặc các bước chính để người dùng hiểu giải pháp. Chỉ cung cấp tóm tắt hữu ích, không trình bày suy nghĩ nội bộ chi tiết." },
