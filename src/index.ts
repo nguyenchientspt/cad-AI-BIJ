@@ -19,6 +19,7 @@ export interface Env {
   GLM_THINKING?: string;
   GLM_STREAM?: string;
   MEMORY?: string;              // "0" = tắt tóm tắt tin cũ
+  MEMORY_DEEPSEEK_MODEL?: string; // mặc định deepseek-v4-pro cho tóm tắt bộ nhớ
   MEMORY_PROVIDER?: string;     // nhà cung cấp dùng để tóm tắt (mặc định deepseek nếu có key)
   MEMORY_TRIGGER_CHARS?: string; MEMORY_TRIGGER_MSGS?: string; MEMORY_KEEP_MSGS?: string;          // "0" = tắt stream cho GLM        // "0" = tắt suy nghĩ của GLM
   ANTHROPIC_API_KEY?: string;
@@ -53,7 +54,7 @@ export interface Env {
   USD_VND?: string;             // ty gia quy doi hien tren giao dien (mac dinh 26000 dong/USD)
   PRICES?: string;              // JSON gia USD/1 trieu token: {"model":{"in":x,"out":y}}
 }
-const APP_VERSION = "3.9.1";
+const APP_VERSION = "3.9.3";
 const CORS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: CORS });
 const now = () => new Date().toISOString();
@@ -218,6 +219,7 @@ async function ensureCodeVersions(env: Env) {
 }
 async function ensureMemory(env: Env) {
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS conv_memory(conversation_id TEXT PRIMARY KEY, summary TEXT NOT NULL, covered_fp TEXT NOT NULL, covered_n INTEGER NOT NULL, updated_at TEXT NOT NULL)").run();
+  try { await env.DB.prepare("ALTER TABLE conv_memory ADD COLUMN made_by TEXT").run(); } catch {} // v3.9.3: ghi model đã tóm tắt
 }
 // Trả về { history rút gọn, memMsg (khối tóm tắt) , note } — chỉ kích hoạt khi lịch sử dài
 async function buildMemory(env: Env, conversationId: string, history: Msg[], preferProvider: string, signal?: AbortSignal):
@@ -230,7 +232,7 @@ async function buildMemory(env: Env, conversationId: string, history: Msg[], pre
   if (cut <= 0) return { history, memMsg: null, note: "" };
   const old = history.slice(0, cut), recent = history.slice(cut);
   await ensureMemory(env);
-  const row: any = await env.DB.prepare("SELECT summary,covered_fp,covered_n FROM conv_memory WHERE conversation_id=?").bind(conversationId).first();
+  const row: any = await env.DB.prepare("SELECT summary,covered_fp,covered_n,made_by FROM conv_memory WHERE conversation_id=?").bind(conversationId).first();
   // Tìm tin cuối cùng mà bản tóm tắt cũ đã bao gồm
   let coveredIdx = -1;
   if (row) for (let i = old.length - 1; i >= 0; i--) if (fp(String(old[i].content)) === row.covered_fp) { coveredIdx = i; break; }
@@ -238,14 +240,18 @@ async function buildMemory(env: Env, conversationId: string, history: Msg[], pre
   const fresh = old.slice(coveredIdx + 1);
   let note = "";
   // Còn ít tin chưa tóm tắt → giữ nguyên chúng, chưa cần gọi AI tóm tắt lại (đỡ tốn)
-  if (summary && fresh.length < 6) {
-    note = "🧠 dùng bản tóm tắt " + (row.covered_n || 0) + " tin cũ";
+  const madeBy = String(row?.made_by || "");
+  const dsOk = (() => { const d = getProv(env, "deepseek"); return !!d && isConfigured(d); })();
+  // v3.9.3: bản tóm tắt cũ chưa phải do DeepSeek Pro làm → tóm tắt lại 1 lần bằng Pro
+  const wantPro = !env.MEMORY_PROVIDER && dsOk && !/pro/i.test(madeBy);
+  if (summary && fresh.length < 6 && !wantPro) {
+    note = "🧠 dùng bản tóm tắt " + (row.covered_n || 0) + " tin cũ" + (madeBy ? " (do " + madeBy + " tạo)" : "");
     return { history: [...fresh, ...recent], memMsg: memBlock(summary), note };
   }
   const body = (summary ? "BẢN TÓM TẮT CŨ:\n" + summary + "\n\n" : "") + "CÁC TIN CẦN TÓM TẮT THÊM:\n" +
     fresh.map(m => (m.role === "user" ? "NGƯỜI DÙNG: " : "AI: ") + String(m.content).slice(0, 6000)).join("\n\n");
   const glmPlan = /\/coding\//.test(env.GLM_BASE_URL || "");
-  const order = [env.MEMORY_PROVIDER || (glmPlan ? "glm" : ""), "deepseek", "glm", "qwen", ].filter((x, i, a) => x && a.indexOf(x) === i);
+  void glmPlan; const order = [env.MEMORY_PROVIDER || "deepseek", "deepseek", "glm", "qwen"].filter((x, i, a) => x && a.indexOf(x) === i);
   for (const pid of order) {
     const pv = getProv(env, pid);
     if (!pv || !isConfigured(pv)) continue;
@@ -255,18 +261,22 @@ async function buildMemory(env: Env, conversationId: string, history: Msg[], pre
       if (pid === "glm") {
         try { r = await providerCall(env, pid, env.MEMORY_MODEL || "glm-5.3-flash", mm, signal, 4000); }
         catch (e: any) { if (signal?.aborted) throw e; r = await providerCall(env, pid, "", mm, signal, 4000); }
+      } else if (pid === "deepseek") {
+        // v3.9.2: tóm tắt bộ nhớ dùng DeepSeek Pro (đọc hiểu tốt hơn); lỗi thì quay về model mặc định
+        try { r = await providerCall(env, pid, env.MEMORY_DEEPSEEK_MODEL || "deepseek-v4-pro", mm, signal, 4000); }
+        catch (e: any) { if (signal?.aborted) throw e; r = await providerCall(env, pid, "", mm, signal, 4000); }
       } else r = await providerCall(env, pid, "", mm, signal, 4000);
       const t = String(r.text || "").trim();
       if (t.length < 40) continue;
       const coveredN = (row && coveredIdx >= 0 ? Number(row.covered_n) || 0 : 0) + fresh.length;
-      await env.DB.prepare("INSERT INTO conv_memory(conversation_id,summary,covered_fp,covered_n,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(conversation_id) DO UPDATE SET summary=excluded.summary,covered_fp=excluded.covered_fp,covered_n=excluded.covered_n,updated_at=excluded.updated_at")
-        .bind(conversationId, t.slice(0, 8000), fp(String(old[old.length - 1].content)), coveredN, now()).run();
+      await env.DB.prepare("INSERT INTO conv_memory(conversation_id,summary,covered_fp,covered_n,updated_at,made_by) VALUES(?,?,?,?,?,?) ON CONFLICT(conversation_id) DO UPDATE SET made_by=excluded.made_by,summary=excluded.summary,covered_fp=excluded.covered_fp,covered_n=excluded.covered_n,updated_at=excluded.updated_at")
+        .bind(conversationId, t.slice(0, 8000), fp(String(old[old.length - 1].content)), coveredN, now(), pv.label + " " + (r.model || "")).run();
       try { await recordUsage(env, pid, r.model, r.usage); } catch {}
-      return { history: recent, memMsg: memBlock(t), note: "🧠 vừa tóm tắt " + coveredN + " tin cũ (" + pv.label + ")" };
+      return { history: recent, memMsg: memBlock(t), note: "🧠 vừa tóm tắt " + coveredN + " tin cũ (" + pv.label + " " + (r.model || "") + ")" };
     } catch (e: any) { if (signal?.aborted) throw e; }
   }
   // Không tóm tắt được → dùng bản cũ nếu có, không thì giữ lịch sử như trước
-  if (summary) return { history: [...fresh, ...recent], memMsg: memBlock(summary), note: "🧠 dùng bản tóm tắt cũ" };
+  if (summary) return { history: [...fresh, ...recent], memMsg: memBlock(summary), note: "🧠 dùng bản tóm tắt cũ" + (madeBy ? " (do " + madeBy + " tạo)" : "") };
   return { history, memMsg: null, note: "" };
 }
 const memBlock = (summary: string): Msg => ({ role: "system", content: "[TÓM TẮT PHẦN ĐẦU CUỘC TRÒ CHUYỆN — các tin cũ đã được tóm tắt để gọn; coi đây là những gì đã trao đổi và đã chốt, làm tiếp dựa trên nó]\n" + summary });
