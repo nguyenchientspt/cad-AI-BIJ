@@ -78,6 +78,41 @@
     @media(max-width:600px){.composer .row .selcol{flex:1 1 100%;order:3}.model-modes select{font-size:16px;max-width:none;flex:1 1 auto}.model-modes .seg button{font-size:13px}}
   `;
   document.head.append(modeStyle);
+  // v3.9.1: thanh dưới khung chat luôn 1 hàng: [📎] ...... [nhà cung cấp · model · ↻] ...... [➤]; ô nhập tự nở theo nội dung
+  const barStyle = document.createElement("style");
+  barStyle.textContent = `
+    .composer .row{display:flex!important;flex-wrap:nowrap!important;align-items:center;justify-content:space-between;gap:8px}
+    .composer .row>div:last-child{display:contents}
+    .composer .row #attach{order:1;flex:none}
+    .composer .row .selcol{order:2;flex:1 1 auto!important;min-width:0;max-width:none;display:flex;flex-direction:column;align-items:center;gap:2px}
+    .composer .row .selcol .selrow{order:0;flex:none;display:flex;align-items:center;justify-content:center;gap:4px;max-width:100%;min-width:0}
+    .composer .row .selcol .selrow select{min-width:0;max-width:34vw;text-overflow:ellipsis}
+    .composer .row .selcol .model-modes{justify-content:center}
+    .composer .row #send,.composer .row .stop-button{order:3;flex:none}
+    .composer .row .privacy{display:none}
+    .composer textarea#prompt{resize:none;overflow-y:auto;min-height:56px;max-height:40vh;transition:height .12s ease}
+    @media(max-width:600px){
+      .composer .row{flex-wrap:nowrap!important}
+      .composer .row .selcol{flex:1 1 auto!important;order:2!important}
+      .composer .row .selcol .selrow{flex:none!important;order:0!important}
+      .composer .row .selcol .selrow select{font-size:13px!important;max-width:30vw}
+      .composer .row .selcol .selrow #refresh{display:none}
+      .composer .row #attach,.composer .row #send,.composer .row .stop-button{width:38px;height:38px}
+      .composer textarea#prompt{font-size:16px;min-height:52px}
+    }
+  `;
+  document.head.append(barStyle);
+  // tự nở ô nhập: cao dần theo số dòng, tối đa 40% màn hình rồi mới cuộn
+  (() => {
+    const ta = document.getElementById("prompt"); if (!ta) return;
+    const fit = () => { ta.style.height = "auto"; const cap = Math.round(window.innerHeight * 0.4); ta.style.height = Math.min(ta.scrollHeight + 2, cap) + "px"; };
+    ta.addEventListener("input", fit);
+    new MutationObserver(fit).observe(ta, { attributes: true, attributeFilter: ["value"] });
+    const proto = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value");
+    try { Object.defineProperty(ta, "value", { get() { return proto.get.call(this); }, set(v) { proto.set.call(this, v); requestAnimationFrame(fit); }, configurable: true }); } catch (e) {}
+    window.addEventListener("resize", fit); fit();
+  })();
+
   const modeBar = document.createElement("div");
   modeBar.className = "model-modes";
   modeBar.setAttribute("aria-label", "Chọn model phù hợp và kiểu trả lời");
