@@ -37,6 +37,7 @@ export interface Env {
   DEEPSEEK_EFFORT_FAST?: string; // muc suy nghi model nhanh (flash): mac dinh low
   MAX_MESSAGE_CHARS?: string;   // so ky tu toi da cua 1 tin nhan/file gui len (mac dinh 600000)
   MAX_TEXT_FILE_CHARS?: string; // ky tu toi da trong cac tep van ban gui rieng (mac dinh 3000000)
+  AGENT_MODE?: string;          // "0" = tat che do sua tung cho (v3.9.0)
   CODE_MAX_TOKENS?: string;     // tuy chon: tran dau ra khi viet code ca file (mac dinh DeepSeek 65536, GLM 32768)
   MAX_TOKENS?: string;          // tuy chon: tran do dai cau tra loi / luot (de trong = khong gioi han)
   RESTORE_FILE_CHARS?: string;  // tong ky tu tep cu tu dong gui lai moi luot (mac dinh 400000, doc lai qua cache)
@@ -52,7 +53,7 @@ export interface Env {
   USD_VND?: string;             // ty gia quy doi hien tren giao dien (mac dinh 26000 dong/USD)
   PRICES?: string;              // JSON gia USD/1 trieu token: {"model":{"in":x,"out":y}}
 }
-const APP_VERSION = "3.8.0";
+const APP_VERSION = "3.9.0";
 const CORS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: CORS });
 const now = () => new Date().toISOString();
@@ -244,7 +245,7 @@ async function buildMemory(env: Env, conversationId: string, history: Msg[], pre
   const body = (summary ? "BẢN TÓM TẮT CŨ:\n" + summary + "\n\n" : "") + "CÁC TIN CẦN TÓM TẮT THÊM:\n" +
     fresh.map(m => (m.role === "user" ? "NGƯỜI DÙNG: " : "AI: ") + String(m.content).slice(0, 6000)).join("\n\n");
   const glmPlan = /\/coding\//.test(env.GLM_BASE_URL || "");
-  const order = [env.MEMORY_PROVIDER || (glmPlan ? "glm" : ""), "deepseek", "glm", "qwen", ...(env.ALLOW_EXPENSIVE_FALLBACK === "1" ? [preferProvider, "openai", "claude"] : [])].filter((x, i, a) => x && a.indexOf(x) === i);
+  const order = [env.MEMORY_PROVIDER || (glmPlan ? "glm" : ""), "deepseek", "glm", "qwen", ].filter((x, i, a) => x && a.indexOf(x) === i);
   for (const pid of order) {
     const pv = getProv(env, pid);
     if (!pv || !isConfigured(pv)) continue;
@@ -812,11 +813,22 @@ async function listModels(p: Prov): Promise<string[]> {
 const isFastModel = (m: string) => /haiku|flash|luna|mini|nano/i.test(m || "");
 
 // Đọc luồng SSE kiểu OpenAI (chat/completions stream) rồi ghép lại thành một phản hồi như khi không stream
-async function readOpenAIStream(resp: Response) {
+async function readOpenAIStream(resp: Response, deadline = 0) {
   const reader = resp.body!.getReader(); const dec = new TextDecoder();
   let buf = "", content = "", reasoning = "", finish: string | null = null, usage: any = null, model = "";
+  const IDLE = 150000; // v3.8.1: 150 giây không nhận thêm dữ liệu → coi như treo
   for (;;) {
-    const { value, done } = await reader.read();
+    const left = deadline ? deadline - Date.now() : IDLE;
+    if (deadline && left <= 0) { try { await reader.cancel(); } catch {} if (!content) throw new Error("timeout: model chạy quá lâu chưa trả được chữ nào"); finish = "length"; break; }
+    let timer: any;
+    const r: any = await Promise.race([reader.read(), new Promise(res => { timer = setTimeout(() => res({ stall: true }), Math.min(IDLE, Math.max(1000, left))); })]);
+    clearTimeout(timer);
+    if (r.stall) {
+      try { await reader.cancel(); } catch {}
+      if (!content) throw new Error("timeout: nhà cung cấp không trả dữ liệu trong " + Math.round(Math.min(IDLE, left) / 1000) + " giây");
+      finish = "length"; break; // đã có một phần → trả phần đó, đánh dấu bị cắt để web viết tiếp
+    }
+    const { value, done } = r;
     if (done) break;
     buf += dec.decode(value, { stream: true });
     let i;
@@ -837,7 +849,8 @@ async function readOpenAIStream(resp: Response) {
   }
   return { model, usage, choices: [{ message: { content, reasoning_content: reasoning }, finish_reason: finish }] };
 }
-async function providerCall(env: Env, provider: string, modelWanted: string, messages: Msg[], signal?: AbortSignal, capTok = 0) {
+async function providerCall(env: Env, provider: string, modelWanted: string, messages: Msg[], signal?: AbortSignal, capTok = 0, opt: { deadline?: number; noThink?: boolean } = {}) {
+  const deadline = opt.deadline || 0;
   const p = getProv(env, provider);
   if (!p) throw new Error("Model không hợp lệ.");
   if (!p.key) throw new Error("Chưa cấu hình API Key cho " + p.label + " trên Cloudflare.");
@@ -959,8 +972,8 @@ async function providerCall(env: Env, provider: string, modelWanted: string, mes
     if (resp!.ok) preParsed = { ...preParsed, content: allContent, usage: usageSum };
   } else {
     // v3.5.0: DeepSeek bật chế độ suy nghĩ (thinking) trừ chế độ Giải thích; lỗi tham số thì gửi lại không suy nghĩ.
-    let dsThink = provider === "deepseek" && env.DEEPSEEK_THINKING !== "0" && capTok === 0;
-    let glmNoThink = env.GLM_THINKING === "0";
+    let dsThink = provider === "deepseek" && env.DEEPSEEK_THINKING !== "0" && capTok === 0 && !opt.noThink;
+    let glmNoThink = env.GLM_THINKING === "0" || !!opt.noThink;
     for (let tries = 0; ; tries++) {
       const body: any = { model, messages: messages.map(({ grp, ...m }) => m), stream: false, ...(maxTok ? (p.base.includes("api.openai.com") ? { max_completion_tokens: maxTok } : { max_tokens: maxTok }) : {}) };
       if (dsThink) { body.thinking = { type: "enabled" }; body.reasoning_effort = String(isFastModel(model) ? env.DEEPSEEK_EFFORT_FAST || "low" : env.DEEPSEEK_EFFORT || "high"); }
@@ -969,16 +982,27 @@ async function providerCall(env: Env, provider: string, modelWanted: string, mes
       // GLM: dùng stream để giữ kết nối sống — model nghĩ lâu quá 100 giây thì Cloudflare phía Z.ai báo lỗi 524 nếu chờ trả một lần
       const useStream = provider === "glm" && env.GLM_STREAM !== "0";
       if (useStream) { body.stream = true; body.stream_options = { include_usage: true }; }
-      resp = await fetch(p.base + "/chat/completions", {
-        method: "POST",
-        headers: { "Authorization": "Bearer " + p.key, "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-        ...(signal ? { signal } : {})
-      });
-      preParsed = null;
-      if (useStream && resp.ok && /event-stream/i.test(resp.headers.get("content-type") || "")) {
-        preParsed = await readOpenAIStream(resp);
-      }
+      // v3.8.1: có hạn chót → tự hủy yêu cầu khi quá giờ (tránh treo tới khi hệ thống báo "quá 20 phút")
+      const ctl = new AbortController();
+      const onAbort = () => ctl.abort();
+      if (signal) { if (signal.aborted) ctl.abort(); else signal.addEventListener("abort", onAbort); }
+      const tmr = deadline ? setTimeout(() => ctl.abort(), Math.max(1000, deadline - Date.now() + (useStream ? 5000 : 0))) : null;
+      try {
+        resp = await fetch(p.base + "/chat/completions", {
+          method: "POST",
+          headers: { "Authorization": "Bearer " + p.key, "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+          signal: ctl.signal
+        });
+        preParsed = null;
+        if (useStream && resp.ok && /event-stream/i.test(resp.headers.get("content-type") || "")) {
+          preParsed = await readOpenAIStream(resp, deadline);
+        }
+      } catch (e: any) {
+        if (signal?.aborted) throw e;
+        if (ctl.signal.aborted || /abort/i.test(String(e?.name || e))) throw new Error("timeout: " + p.label + " chạy quá lâu nên web đã dừng lượt này");
+        throw e;
+      } finally { if (tmr) clearTimeout(tmr); if (signal) signal.removeEventListener("abort", onAbort); }
       if (resp.ok && provider === "glm" && tries === 0 && !body.thinking) {
         // Suy nghĩ hết token mà chưa có chữ nào → gửi lại 1 lần, tắt suy nghĩ
         const peekJ: any = preParsed ?? await resp.clone().json().catch(() => null);
@@ -1052,7 +1076,7 @@ async function providerCall(env: Env, provider: string, modelWanted: string, mes
 type ChatPlan = {
   provider: string; wantModel: string; conversationId: string; editFromMessageId: string; editIsFirst: boolean;
   userText: string; historyContent: string; receipts: any[]; persist: boolean; capTok: number;
-  requestedAt: string; title: string; messages: Msg[]; memNote?: string; imagesMem: { name: string; mime: string; data: string }[];
+  requestedAt: string; title: string; messages: Msg[]; memNote?: string; agentCode?: string; agentName?: string; imagesMem: { name: string; mime: string; data: string }[];
 };
 // v3.4.5: luu ban nen gon cac anh vua gui vao D1 sau khi tin nhan da duoc luu thanh cong
 async function saveChatImages(env: Env, conversationId: string, messageId: string, mem: { name: string; mime: string; data: string }[], stamp: string) {
@@ -1131,14 +1155,237 @@ function slimMessages(msgs: Msg[], stage: number): Msg[] {
   out.push(textOnly(last));
   return out;
 }
+
+// ================= v3.9.0: chế độ "sửa như Z Code" — AI chỉ gửi chỗ sửa, web tự ghép + tự kiểm tra + cho AI sửa tiếp =================
+  const LC_DLG = /^(action_tile|start_dialog|done_dialog|set_tile|get_tile|new_dialog|start_list|add_list|end_list|mode_tile)$/i;
+  function lcTokenize(src: string): any[] {
+    const t: any[] = []; let i = 0, line = 1; const n = src.length;
+    while (i < n) {
+      const c = src[i];
+      if (c === "\n") { line++; i++; continue; }
+      if (c === ";") {
+        if (src[i + 1] === "|") { const e = src.indexOf("|;", i + 2); const end = e < 0 ? n : e + 2; for (let k = i; k < end; k++) if (src[k] === "\n") line++; i = end; continue; }
+        while (i < n && src[i] !== "\n") i++; continue;
+      }
+      if (c === '"') {
+        const l0 = line; i++; let closed = false;
+        while (i < n) { const d = src[i]; if (d === "\\") { if (src[i + 1] === "\n") line++; i += 2; continue; } if (d === "\n") line++; if (d === '"') { closed = true; i++; break; } i++; }
+        t.push({ k: "s", line: l0, closed }); continue;
+      }
+      if (c === "(" || c === ")") { t.push({ k: c, line }); i++; continue; }
+      if (/\s/.test(c)) { i++; continue; }
+      if (c === "'") { i++; continue; }
+      let j = i; while (j < n && !/[\s()";']/.test(src[j])) j++;
+      t.push({ k: "a", v: src.slice(i, j), line }); i = j;
+    }
+    return t;
+  }
+  function lispCheck(src: string): string[] {
+    const issues: string[] = []; if (!src || !/\(\s*defun/i.test(src)) return issues;
+    const t: any[] = lcTokenize(src);
+    const badStr = t.find(x => x.k === "s" && !x.closed);
+    if (badStr) { issues.push("Chuỗi \"...\" mở ở dòng " + badStr.line + " không có dấu \" đóng — mọi thứ phía sau bị hiểu sai."); return issues; }
+    let depth = 0, top: any = null; const forms: any[] = [];
+    for (let i = 0; i < t.length; i++) {
+      const x = t[i];
+      if (x.k === "(") {
+        if (depth === 0) top = { start: x.line, toks: [], head: (t[i + 1] && t[i + 1].k === "a") ? t[i + 1].v : "" };
+        else if (top) top.toks.push(x);
+        depth++;
+        if (t[i + 1]?.k === "a" && /^list$/i.test(t[i + 1].v) && t[i + 2]?.k === ")" && t[i + 3]?.k === "s")
+          issues.push("Dòng " + x.line + ": `(list)` đóng ngoặc ngay nên các chuỗi phía sau không nằm trong danh sách (thường phải là `(list` rồi đóng sau chuỗi cuối).");
+      } else if (x.k === ")") {
+        depth--;
+        if (depth < 0) { issues.push("Dòng " + x.line + ": thừa dấu `)` (đóng nhiều hơn mở)."); depth = 0; continue; }
+        if (depth === 0 && top) { top.end = x.line; forms.push(top); top = null; }
+        else if (top) top.toks.push(x);
+      } else if (top) top.toks.push(x);
+    }
+    if (depth > 0 && top) issues.push((/^defun/i.test(top.head) ? "Hàm " + (top.toks[1]?.v || "") + " mở ở dòng " + top.start : "Biểu thức mở ở dòng " + top.start) + " thiếu " + depth + " dấu `)` đóng.");
+    // Gọi hàm có sẵn thiếu đối số (AutoCAD báo "too few arguments" khi chạy tới)
+    if (!issues.some(x => /thừa dấu|thiếu \d+ dấu/.test(x))) {
+      const MIN: any = { "vl-remove-if-not": 2, "vl-remove-if": 2, "vl-member-if": 2, "vl-some": 2, "vl-every": 2, mapcar: 2, apply: 2, "vl-sort": 2, foreach: 3, nth: 2, assoc: 2, member: 2, cons: 2, substr: 2, setvar: 2, tblsearch: 2, open: 2, polar: 3, distance: 2, angle: 2, "vl-string-translate": 3, "vl-string-search": 2, "vl-string-subst": 3, wcmatch: 2, set_tile: 2, action_tile: 2, new_dialog: 2, mode_tile: 2, getfiled: 4, ssname: 2, "vlax-for": 3, rem: 2, eq: 2, equal: 2, "if": 2, "vl-file-rename": 2, "vl-file-copy": 2, inters: 4, fill_image: 5, vector_image: 5, "vla-insertblock": 7, "vlax-put-property": 3, "vlax-get-property": 2, "vlax-invoke": 2, "vl-registry-write": 2, "vl-registry-read": 1, subst: 3, "vl-position": 2, "vl-string-left-trim": 2, "vl-string-right-trim": 2, "vl-string-trim": 2, lsh: 2, logand: 1, "vl-list-tail": 2 };
+      const st: any[] = []; let skipParams = 0;
+      for (let i = 0; i < t.length && issues.length < 8; i++) {
+        const x = t[i];
+        if (x.k === "(") {
+          const h = t[i + 1] && t[i + 1].k === "a" ? t[i + 1].v.toLowerCase() : "";
+          const parent = st[st.length - 1];
+          if (parent) parent.n++;
+          // danh sách tham số của defun/lambda: không phải lời gọi hàm
+          const isParam = parent && /^(defun|defun-q|lambda)$/i.test(parent.h) && ((parent.h.toLowerCase() === "lambda" && parent.n === 2) || (parent.h.toLowerCase() !== "lambda" && parent.n === 3));
+          st.push({ h: isParam ? "" : h, n: 0, line: x.line });
+        } else if (x.k === ")") {
+          const f = st.pop();
+          if (f && f.h && MIN[f.h] && f.n - 1 < MIN[f.h])
+            issues.push("Dòng " + f.line + ": `(" + f.h + " …)` thiếu đối số (cần ít nhất " + (MIN[f.h] - (f.h === "foreach" || f.h === "vlax-for" ? 1 : 0)) + ", đang có " + Math.max(0, f.n - 1 - (f.h === "foreach" || f.h === "vlax-for" ? 1 : 0)) + ") — AutoCAD sẽ báo \"too few arguments\". Thường do đóng ngoặc sớm ở biểu thức trước đó.");
+        } else if (st.length) st[st.length - 1].n++;
+      }
+    }
+    // Code lọt ra ngoài defun: biểu thức cấp ngoài cùng dùng biến cục bộ của hàm ngay trước nó, hoặc dùng lệnh hộp thoại
+    let prev: any = null, orphan: any = null;
+    const flush = () => { if (orphan) { issues.push("Dòng " + orphan.s + "–" + orphan.e + " nằm NGOÀI hàm " + orphan.fn + " (hàm này bị đóng ngoặc sớm ở dòng " + orphan.close + "): đoạn này sẽ chạy ngay lúc nạp file và có thể làm dừng việc nạp các lệnh phía sau."); orphan = null; } };
+    for (const f of forms) {
+      if (/^defun/i.test(f.head)) {
+        flush();
+        // f.toks: [ten, "(", tham so..., "/", bien cuc bo..., ")", than ham...]
+        const tk = f.toks; const locals = new Set<string>(); let k = 3, afterSlash = false;
+        if (tk[2] && tk[2].k === "(") for (; k < tk.length && tk[k].k !== ")"; k++) {
+          if (tk[k].v === "/") { afterSlash = true; continue; }
+          if (afterSlash && tk[k].k === "a") locals.add(tk[k].v.toLowerCase());
+        }
+        prev = { name: (tk[1] && tk[1].v) || "", locals, end: f.end }; continue;
+      }
+      const syms = f.toks.filter(x => x.k === "a").map(x => x.v.toLowerCase());
+      // bỏ biến khai báo riêng trong (lambda ( / ...)) của chính biểu thức này
+      f.toks.forEach((x, i) => { if (x.k === "a" && /^lambda$/i.test(x.v) && f.toks[i + 1]?.k === "(") { for (let j = i + 2; j < f.toks.length && f.toks[j].k !== ")"; j++) if (f.toks[j].k === "a") { const v = f.toks[j].v.toLowerCase(); let q; while ((q = syms.indexOf(v)) >= 0) syms.splice(q, 1); } } });
+      const hit: Set<string> = prev ? new Set(syms.filter((s: string) => prev.locals.has(s) && s !== "*error*")) : new Set<string>();
+      const usesLocal = hit.size >= 2;
+      const dlg = syms.some(s => LC_DLG.test(s));
+      const errReset = f.head.toLowerCase() === "setq" && syms[1] === "*error*" && syms.includes("olderr");
+      if (orphan && prev && orphan.fn === prev.name) { if (usesLocal || dlg || errReset || hit.size) orphan.e = f.end; }
+      else if (prev && (usesLocal || dlg || errReset)) orphan = { s: f.start, e: f.end, fn: prev.name, close: prev.end };
+    }
+    flush();
+    return issues.slice(0, 8);
+  }
+
+const AGENT_RULES =
+  "CHẾ ĐỘ SỬA FILE TỰ ĐỘNG (ưu tiên hơn mọi quy tắc định dạng khác). Web đang giữ bản MỚI NHẤT của file cần sửa (tên ở dưới). " +
+  "KHÔNG chép lại cả file. Chỉ gửi các CHỖ SỬA, web sẽ tự áp vào file, tự đếm ngoặc/đối số rồi báo lại cho bạn nếu còn lỗi; người dùng chỉ nhận file hoàn chỉnh. " +
+  "Định dạng mỗi chỗ sửa (có thể nhiều cặp, đặt trong một khối ```patch):\n<<<<<<< SEARCH\n(chép Y NGUYÊN vài dòng đang có trong file, đủ để chỉ khớp đúng 1 chỗ)\n=======\n(các dòng mới thay thế)\n>>>>>>> REPLACE\n" +
+  "Muốn thêm code thì SEARCH là dòng neo cạnh đó và REPLACE = dòng neo + code mới. Muốn thay hẳn một hàm hoặc thêm hàm mới thì có thể đưa nguyên (defun TÊN ...) trong khối ```lisp (cùng tên = thay hàm cũ, tên mới = thêm vào cuối file). " +
+  "Trước khi gửi, tự đếm cặp ngoặc trong từng REPLACE cho cân với SEARCH. " +
+  "Phần chữ ngoài khối code: tối đa 3–5 gạch đầu dòng đời thường (đã sửa gì, lệnh gõ trong AutoCAD, 1 lưu ý). Không bảo người dùng tự dán/sửa gì. " +
+  "Nếu người dùng chỉ hỏi chứ không cần sửa thì trả lời bình thường, không gửi khối sửa.";
+
+function agentLines(code: string) { return code.replace(/\r\n/g, "\n").split("\n"); }
+function agentLocate(lines: string[], search: string): { n: number; at: number; len: number } {
+  const S = search.replace(/\r\n/g, "\n").split("\n");
+  while (S.length && !S[0].trim()) S.shift();
+  while (S.length && !S[S.length - 1].trim()) S.pop();
+  if (!S.length) return { n: 0, at: -1, len: 0 };
+  const T = S.map(x => x.trim()); const L = lines.map(x => x.trim());
+  const hits: number[] = [];
+  for (let a = 0; a + T.length <= L.length; a++) {
+    if (L[a] !== T[0]) continue;
+    let ok = true; for (let k = 1; k < T.length; k++) if (L[a + k] !== T[k]) { ok = false; break; }
+    if (ok) { hits.push(a); if (hits.length > 1) break; }
+  }
+  return hits.length === 1 ? { n: 1, at: hits[0], len: T.length } : { n: hits.length, at: -1, len: T.length };
+}
+function agentDefuns(code: string): Map<string, { s: number; e: number }> {
+  const m = new Map<string, { s: number; e: number }>(); let i = 0, depth = 0, start = -1; const n = code.length;
+  while (i < n) {
+    const c = code[i];
+    if (c === ";") { if (code[i + 1] === "|") { const e = code.indexOf("|;", i + 2); i = e < 0 ? n : e + 2; } else { while (i < n && code[i] !== "\n") i++; } continue; }
+    if (c === '"') { i++; while (i < n && code[i] !== '"') { if (code[i] === "\\") i++; i++; } i++; continue; }
+    if (c === "(") { if (depth === 0) start = i; depth++; }
+    else if (c === ")") { depth--; if (depth === 0 && start >= 0) { const mm = /^\(\s*defun(?:-q)?\s+([^\s()]+)/i.exec(code.slice(start, start + 200)); if (mm) m.set(mm[1].toLowerCase(), { s: start, e: i + 1 }); start = -1; } if (depth < 0) depth = 0; }
+    i++;
+  }
+  return m;
+}
+function agentApply(code: string, reply: string): { code: string; ok: number; fails: string[]; touched: boolean } {
+  let cur = code; let ok = 0; const fails: string[] = []; let touched = false;
+  const re = /<<<<<<<\s*SEARCH[^\n]*\n([\s\S]*?)\n=======[^\n]*\n([\s\S]*?)\n?>>>>>>>\s*REPLACE/g;
+  let m: RegExpExecArray | null; let idx = 0;
+  while ((m = re.exec(reply))) {
+    idx++; touched = true;
+    const lines = agentLines(cur); const loc = agentLocate(lines, m[1]);
+    if (loc.n !== 1) { fails.push("Chỗ sửa " + idx + ": đoạn SEARCH " + (loc.n === 0 ? "không khớp với dòng nào" : "khớp " + loc.n + " chỗ (cần thêm dòng ngữ cảnh)") + " — bắt đầu bằng: " + (m[1].trim().split("\n")[0] || "").slice(0, 90)); continue; }
+    const repl = m[2].replace(/\r\n/g, "\n").split("\n");
+    lines.splice(loc.at, loc.len, ...repl); cur = lines.join("\n"); ok++;
+  }
+  // khối lisp chứa (defun ...) nguyên vẹn: thay hàm cùng tên hoặc thêm cuối file
+  const blocks = [...reply.matchAll(/```(?:lisp|autolisp|lsp)?[ \t]*\r?\n([\s\S]*?)```/gi)].map(x => x[1]).filter(t => /\(\s*defun/i.test(t) && !/<<<<<<<\s*SEARCH/.test(t));
+  for (const b of blocks) {
+    const nd = agentDefuns(b);
+    for (const [name, r] of nd) {
+      touched = true;
+      const txt = b.slice(r.s, r.e);
+      const od = agentDefuns(cur).get(name);
+      if (od) cur = cur.slice(0, od.s) + txt + cur.slice(od.e);
+      else cur = cur.replace(/\s*$/, "") + "\n\n" + txt + "\n";
+      ok++;
+    }
+  }
+  return { code: cur, ok, fails, touched };
+}
+function agentContext(code: string, issues: string[]): string {
+  const lines = agentLines(code); const want = new Set<number>();
+  for (const it of issues) for (const mm of it.matchAll(/[Dd]òng (\d+)/g)) { const ln = +mm[1]; for (let k = Math.max(1, ln - 8); k <= Math.min(lines.length, ln + 8); k++) want.add(k); }
+  if (!want.size) return "";
+  const arr = [...want].sort((a, b) => a - b); let out = "", last = 0;
+  for (const k of arr.slice(0, 160)) { if (last && k !== last + 1) out += "…\n"; out += String(k).padStart(5) + "| " + lines[k - 1] + "\n"; last = k; }
+  return out;
+}
+const GLM_PLAN_RE = /HTTP 4(01|03|29)|HTTP 5\d\d|timeout|timed out|overload|busy|high traffic|fetch failed|\b(1001|1002|1003|1113|1210|1211|1301|1302|1303|1304|1305|1308|1309|1310)\b|insufficient|quota|rate.?limit|unauthor|forbidden|not supported|usage limit|coding plan/i;
+async function runAgent(env: Env, plan: ChatPlan, signal: AbortSignal | undefined, t0: number) {
+  const MIN = 60000; let prov = plan.provider; let note = "";
+  const base = plan.agentCode || ""; const name = plan.agentName || "file .lsp";
+  const sumU = (a: any, b: any) => { if (!a) return b; if (!b) return a; const o: any = { ...a }; for (const k of ["input_tokens", "output_tokens", "total_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]) if (a[k] != null || b[k] != null) o[k] = (Number(a[k]) || 0) + (Number(b[k]) || 0); o.cost_usd = a.cost_usd == null && b.cost_usd == null ? null : (Number(a.cost_usd) || 0) + (Number(b.cost_usd) || 0); return o; };
+  const call = async (msgs: Msg[], noThink: boolean, deadline: number) => {
+    try { return await providerCall(env, prov, prov === plan.provider ? plan.wantModel : "", msgs, signal, 0, { deadline, noThink }); }
+    catch (e: any) {
+      if (signal?.aborted || prov !== "glm" || !GLM_PLAN_RE.test(String(e?.message || e))) throw e;
+      const dp = getProv(env, "deepseek"); if (!dp || !isConfigured(dp)) throw e;
+      prov = "deepseek";
+      note = (/timeout/i.test(String(e?.message || e)) ? "GLM chạy quá lâu/treo" : "GLM từ chối yêu cầu") + " nên web chuyển sang DeepSeek giữa chừng.";
+      return await providerCall(env, "deepseek", "", msgs, signal, 0, { deadline: t0 + 13 * MIN, noThink });
+    }
+  };
+  const msgs: Msg[] = plan.messages.filter(m => !(m.role === "system" && m.content === CODE_RULES));
+  msgs.splice(msgs.length - 1, 0, { role: "system", grp: "dyn", content: AGENT_RULES + "\nFILE ĐANG SỬA: " + name + " (" + agentLines(base).length + " dòng)." } as any);
+  const baseIssues = new Set(lispCheck(base));
+  let r: any = await call(msgs, false, t0 + 8 * MIN);
+  let usage = r.usage; const firstText = String(r.text || "");
+  let ap = agentApply(base, firstText);
+  if (!ap.touched) return { result: r, provider: prov, note, agent: false };
+  let code = ap.code; let fails = ap.fails; let rounds = 0;
+  let issues = lispCheck(code);
+  const convo: Msg[] = [...msgs, { role: "assistant", content: firstText } as any];
+  while ((fails.length || issues.length) && rounds < 3 && Date.now() < t0 + 11 * MIN && !signal?.aborted) {
+    rounds++;
+    const ctx = agentContext(code, issues);
+    const ask = "[WEB TỰ KIỂM TRA SAU KHI ÁP] " + (fails.length ? "Không áp được: \n- " + fails.join("\n- ") + "\n" : "") +
+      (issues.length ? "File sau khi áp còn lỗi cấu trúc:\n- " + issues.join("\n- ") + "\n" + (ctx ? "Đoạn code HIỆN TẠI quanh chỗ lỗi (số| dòng, KHÔNG chép số dòng vào SEARCH):\n" + ctx : "") : "") +
+      "Hãy gửi THÊM các cặp SEARCH/REPLACE để sửa, dựa trên bản HIỆN TẠI (các chỗ sửa đã áp thành công vẫn giữ). Chỉ gửi khối ```patch, không giải thích.";
+    convo.push({ role: "user", content: ask } as any);
+    const r2: any = await call(convo, true, t0 + 12 * MIN);
+    usage = sumU(usage, r2.usage);
+    const t2 = String(r2.text || "");
+    convo.push({ role: "assistant", content: t2 } as any);
+    const ap2 = agentApply(code, t2);
+    if (!ap2.touched) break;
+    code = ap2.code; fails = ap2.fails; issues = lispCheck(code);
+  }
+  const remain = issues.filter(x => !baseIssues.has(x));
+  const explain = firstText.replace(/```[\s\S]*?```/g, "").replace(/<<<<<<<[\s\S]*?>>>>>>>\s*REPLACE/g, "").replace(/\n{3,}/g, "\n\n").trim();
+  const tail = (rounds ? "\n\n_Web đã tự kiểm tra và cho AI sửa thêm " + rounds + " vòng._" : "") +
+    (fails.length ? "\n\n⚠ Còn " + fails.length + " chỗ sửa không áp được nên bị bỏ qua." : "") +
+    (issues.length ? "\n\n⚠ Web vẫn thấy lỗi cấu trúc" + (remain.length === 0 ? " (các lỗi này có sẵn từ file gốc)" : remain.length < issues.length ? " (một phần có sẵn từ file gốc)" : "") + ":\n- " + issues.join("\n- ") : "");
+  const text = (explain || "Đã sửa file " + name + ".") + tail + "\n\n```lisp\n" + code.replace(/\s*$/, "") + "\n```";
+  return { result: { ...r, text, truncated: false, usage }, provider: prov, note, agent: true };
+}
+
 async function executeChat(env: Env, plan: ChatPlan, signal?: AbortSignal, isCanceled?: () => Promise<boolean>): Promise<any> {
   const { provider, conversationId, editFromMessageId, editIsFirst, userText, historyContent, receipts, persist } = plan;
   // Nhà cung cấp từ chối cả gói (vd Z.ai trả trang lỗi 405 khi hội thoại dài/có ảnh, hoặc 413/52x):
   // tự dọn gọn rồi gửi lại, người dùng không phải làm gì. Bậc 1: bỏ ảnh + chỉ giữ 4 tin gần nhất. Bậc 2: thêm bỏ khối tệp nếu đã có code Editor.
   let result: any, slimNote = "", usedProvider = provider;
+  // v3.8.1: hàng đợi nền của Cloudflare chỉ cho chạy ~15 phút → chia ngân sách thời gian
+  const t0 = Date.now(), MIN = 60000;
+  const firstDl = { deadline: t0 + (provider === "glm" ? 7 : 10) * MIN };
+  const laterDl = { deadline: t0 + 13 * MIN };
+  let agentUsed = false;
+  if (plan.agentCode && plan.capTok === 0 && (provider === "glm" || provider === "deepseek")) {
+    try { const a = await runAgent(env, plan, signal, t0); result = a.result; usedProvider = a.provider; slimNote = a.note; agentUsed = a.agent; }
+    catch (e: any) { if (signal?.aborted) throw e; result = null; slimNote = "Chế độ sửa từng chỗ gặp lỗi (" + String(e?.message || e).slice(0, 100) + ") nên web chuyển sang cách viết lại cả file."; }
+  }
   const retryable = (e: any) => /trang lỗi HTML|HTTP 4(05|13)|entity too large|error code: 52\d/i.test(String(e?.message || e));
-  try {
-    result = await providerCall(env, provider, plan.wantModel, plan.messages, signal, plan.capTok);
+  if (!result) try {
+    result = await providerCall(env, provider, plan.wantModel, plan.messages, signal, plan.capTok, firstDl);
   } catch (e: any) {
     // Gói Lite (Coding Plan): Z.ai từ chối key/hết hạn mức/chặn ngoài công cụ hỗ trợ → lượt này tự chuyển sang DeepSeek (rẻ), không đụng Claude/OpenAI.
     const planRejected = provider === "glm" &&
@@ -1146,9 +1393,9 @@ async function executeChat(env: Env, plan: ChatPlan, signal?: AbortSignal, isCan
     if (planRejected && !signal?.aborted) {
       const dp = getProv(env, "deepseek");
       if (dp && isConfigured(dp)) {
-        result = await providerCall(env, "deepseek", "", plan.messages, signal, plan.capTok);
+        result = await providerCall(env, "deepseek", "", plan.messages, signal, plan.capTok, laterDl);
         usedProvider = "deepseek";
-        slimNote = "Gói Z.ai Lite không nhận yêu cầu này (" + String(e?.message || e).replace(/\s+/g, " ").slice(0, 120) + ") nên lượt này web tự chuyển sang DeepSeek.";
+        slimNote = (/timeout/i.test(String(e?.message || e)) ? "GLM chạy quá lâu hoặc bị treo (" : "Gói Z.ai Lite không nhận yêu cầu này (") + String(e?.message || e).replace(/\s+/g, " ").slice(0, 120) + ") nên lượt này web tự chuyển sang DeepSeek.";
       }
     }
     if (!result) {
@@ -1156,7 +1403,7 @@ async function executeChat(env: Env, plan: ChatPlan, signal?: AbortSignal, isCan
     let lastErr = e;
     for (const stage of [1, 2, 3]) {
       try {
-        result = await providerCall(env, provider, plan.wantModel, slimMessages(plan.messages, stage), signal, plan.capTok);
+        result = await providerCall(env, provider, plan.wantModel, slimMessages(plan.messages, stage), signal, plan.capTok, laterDl);
         slimNote = "Nhà cung cấp từ chối gói đầy đủ của cuộc trò chuyện này nên web đã tự rút gọn (" +
           (stage === 1 ? "bỏ ảnh và tin nhắn cũ, chỉ giữ 4 tin gần nhất" : stage === 2 ? "bỏ ảnh, tin nhắn cũ và bản tệp cũ, chỉ giữ code đang mở trong Editor" : "chỉ gửi câu hỏi và 4 tin gần nhất, AI không thấy file lần này — nếu cần sửa code, hãy mở cuộc trò chuyện mới và đính kèm lại file") + ") rồi gửi lại.";
         break;
@@ -1165,12 +1412,12 @@ async function executeChat(env: Env, plan: ChatPlan, signal?: AbortSignal, isCan
     if (!result) {
       // Vẫn bị từ chối dù đã rút gọn → chuyển lượt này sang nhà cung cấp khác đã có key, để người dùng làm tiếp được
       const sizes = [plan.messages, ...[1, 2, 3].map(st => slimMessages(plan.messages, st))].map(ms => JSON.stringify(ms).length);
-      for (const alt of ["deepseek", "glm", "qwen", ...(env.ALLOW_EXPENSIVE_FALLBACK === "1" ? ["openai", "claude"] : [])]) {
+      for (const alt of ["deepseek", "glm", "qwen"]) { // v3.9.0: không bao giờ tự chuyển sang Claude/OpenAI
         if (alt === provider) continue;
         const ap = getProv(env, alt);
         if (!ap || !isConfigured(ap)) continue;
         try {
-          result = await providerCall(env, alt, "", slimMessages(plan.messages, 0), signal, plan.capTok);
+          result = await providerCall(env, alt, "", slimMessages(plan.messages, 0), signal, plan.capTok, laterDl);
           usedProvider = alt;
           slimNote = (getProv(env, provider)?.label || provider) + " từ chối cuộc trò chuyện này (đã thử 4 lần, gói " +
             sizes.map(n => Math.round(n / 1000) + "k").join(" → ") + " ký tự) nên lượt này web tự chuyển sang " + ap.label + ".";
@@ -1182,14 +1429,14 @@ async function executeChat(env: Env, plan: ChatPlan, signal?: AbortSignal, isCan
     }
   }
   // v3.8.0: file dài bị cắt giữa khối ```lisp → tự hỏi viết tiếp (tối đa 4 lần) rồi nối lại thành một câu trả lời
-  for (let round = 0; result?.truncated && plan.capTok === 0 && round < 4 && !signal?.aborted; round++) {
+  for (let round = 0; !agentUsed && result?.truncated && plan.capTok === 0 && round < 4 && !signal?.aborted && Date.now() < t0 + 11 * MIN; round++) {
     const txt = String(result.text || "");
     if (((txt.match(/```/g) || []).length % 2) === 0) break; // khối code đã đóng → không cần viết tiếp
     const tail = txt.split("\n").slice(-3).join("\n");
     const contMsgs: any[] = [...plan.messages, { role: "assistant", content: txt },
       { role: "user", content: "Câu trả lời vừa rồi bị cắt giữa khối code. Hãy VIẾT TIẾP đúng từ chỗ dừng (3 dòng cuối đã viết là:\n" + tail + "\n). Chỉ xuất phần code còn lại, KHÔNG chào, KHÔNG giải thích, KHÔNG mở lại ```lisp, KHÔNG lặp lại phần đã viết; viết tới hết file rồi đóng khối bằng ```." }];
     let more: any;
-    try { more = await providerCall(env, usedProvider, usedProvider === provider ? plan.wantModel : "", contMsgs, signal, 0); }
+    try { more = await providerCall(env, usedProvider, usedProvider === provider ? plan.wantModel : "", contMsgs, signal, 0, { deadline: t0 + 13 * MIN, noThink: true }); }
     catch (e) { break; }
     let add = String(more?.text || "").replace(/^\s*```(?:lisp|autolisp|lsp)?[ \t]*\r?\n/i, "");
     // bỏ phần lặp lại ở chỗ nối (AI hay chép lại vài dòng cuối)
@@ -2226,7 +2473,7 @@ export default {
             autoSwitchNote = "Hệ thống đã tự chuyển lượt này từ " + (wantModel || "GLM") + " sang " + vm + " (bản GLM xem được ảnh) vì cuộc trò chuyện này có ảnh. Mở đầu câu trả lời bằng đúng 1 dòng ngắn báo việc này, rồi trả lời bình thường.";
             wantModel = vm;
           } else if (images.length && blind) {
-            const alt = ["glm", ...(env.ALLOW_EXPENSIVE_FALLBACK === "1" ? ["openai", "claude"] : [])].find(id => { const p = getProv(env, id); return !!p && isConfigured(p); });
+            const alt = ["glm"].find(id => { const p = getProv(env, id); return !!p && isConfigured(p); });
             if (!alt) return json({error:"Model đang chọn không xem được ảnh. Hãy chọn GLM (glm-5v-turbo) hoặc Claude/ChatGPT bằng tay nếu muốn AI đọc ảnh, hoặc bỏ ảnh đi."},400);
             const from = wantModel || provider;
             provider = alt; wantModel = alt === "glm" ? (env.GLM_VISION_MODEL || "glm-5v-turbo") : "";
@@ -2367,6 +2614,13 @@ export default {
           provider, wantModel, conversationId, editFromMessageId, editIsFirst,
           userText, historyContent, receipts: shownReceipts, persist,
           capTok: answerMode === "explain" ? 6000 : 0,
+          ...(() => {
+            if (answerMode === "explain" || body.mode !== "code" || env.AGENT_MODE === "0") return {};
+            const ed = editorCode && !/^;; Vùng code AutoLISP/.test(editorCode.trim()) ? editorCode : "";
+            if (ed && /\(\s*defun/i.test(ed)) return { agentCode: ed, agentName: safeText(body.editorName || "", 120) || "Code đang mở trong Editor" };
+            const lf = [...textFiles].reverse().find(f => /\.(lsp|mnl)$/i.test(f.name) && /\(\s*defun/i.test(f.text));
+            return lf ? { agentCode: lf.text, agentName: lf.name } : {};
+          })(),
           requestedAt: now(),
           title: userText.replace(/\s+/g," ").slice(0,60) || "Yêu cầu",
           imagesMem: memImages,
