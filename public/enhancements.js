@@ -1784,9 +1784,23 @@
     return forms;
   }
 
+  // v3.9.6: tách các (defun ...) nguyên văn để so sánh bản trùng tên
+  function rawDefuns(code) {
+    const out = []; let i = 0, depth = 0, start = -1, line = 1, sl = 1; const n = code.length;
+    while (i < n) {
+      const c = code[i];
+      if (c === "\n") { line++; i++; continue; }
+      if (c === ";") { if (code[i + 1] === "|") { const e = code.indexOf("|;", i + 2); const end = e < 0 ? n : e + 2; for (let k = i; k < end; k++) if (code[k] === "\n") line++; i = end; } else { while (i < n && code[i] !== "\n") i++; } continue; }
+      if (c === '"') { i++; while (i < n && code[i] !== '"') { if (code[i] === "\\") i++; else if (code[i] === "\n") line++; i++; } i++; continue; }
+      if (c === "(") { if (depth === 0) { start = i; sl = line; } depth++; }
+      else if (c === ")") { depth--; if (depth === 0 && start >= 0) { const t = code.slice(start, i + 1); const m = /^\(\s*defun(?:-q)?\s+([^\s()]+)/i.exec(t); if (m) out.push({ name: m[1].toLowerCase(), text: t.replace(/;[^\n]*/g, "").replace(/\s+/g, " ").trim(), line: sl }); start = -1; } if (depth < 0) depth = 0; }
+      i++;
+    }
+    return out;
+  }
   function lint(code) {
     const issues = [];
-    const add = (lv, line, msg) => issues.push({ lv, line, msg });
+    const add = (lv, line, msg, verdict, why) => issues.push({ lv, line, msg, verdict, why });
     // Ngoặc
     try {
       if (typeof checkParens === "function") {
@@ -1835,20 +1849,34 @@
       rest.forEach(x => walk(x, ctx));
     };
     forms.forEach(f => walk(f, null));
-    for (const d of dup) add("warn", d.line, "Hàm " + d.nm + " được định nghĩa 2 lần — bản sau sẽ đè bản trước.");
+    const rd = rawDefuns(code);
+    for (const d of dup) {
+      const same = rd.filter(x => x.name === d.nm);
+      const identical = same.length > 1 && same.every(x => x.text === same[0].text);
+      const where = same.length > 1 ? " (dòng " + same.map(x => x.line).join(", ") + ")" : "";
+      if (identical) add("warn", d.line, "Hàm " + d.nm + " được định nghĩa 2 lần" + where + " — hai bản giống hệt nhau.", "skip", "Không ảnh hưởng chạy lệnh. Xóa bản thừa cho gọn khi rảnh.");
+      else add("warn", d.line, "Hàm " + d.nm + " được định nghĩa 2 lần" + where + " — hai bản KHÁC nhau, AutoCAD chỉ dùng bản ở dưới.", "should", "Thường do AI thêm hàm mới mà không thay hàm cũ. Nếu bạn không cố ý giữ cả hai thì nên nhờ AI gộp lại.");
+    }
     const seen = new Set();
     for (const c of calls) {
       if (defs.has(c.v) || BUILTIN.has(c.v) || KNOWN_PREFIX.test(c.v) || (c.bound && c.bound.has(c.v)) || /^[-+]?\d/.test(c.v) || seen.has(c.v)) continue;
       seen.add(c.v);
       add("err", c.line, "Gọi hàm " + c.v + " nhưng trong file không có (defun " + c.v + " ...) — AutoCAD sẽ báo no function definition.");
     }
-    if (/\(\s*vla?x?-/i.test(code) && !/\(\s*vl-load-com\s*\)/i.test(code)) add("warn", 0, "Có dùng hàm vla-/vlax- nhưng thiếu (vl-load-com).");
+    if (/\(\s*vla?x?-/i.test(code) && !/\(\s*vl-load-com\s*\)/i.test(code)) add("warn", 0, "Có dùng hàm vla-/vlax- nhưng thiếu (vl-load-com).", "should", "Nếu chưa có file nào nạp (vl-load-com) trước thì lệnh sẽ báo no function definition: VLAX-…; thêm 1 dòng là xong.");
     // Biến được gán ở từ 2 hàm trở lên, hoặc đặt tên g_xxx / *xxx* → cố ý dùng chung, không nhắc
     const setCount = new Map();
     for (const f of funcs) for (const k of f.sets.keys()) setCount.set(k, (setCount.get(k) || 0) + 1);
     for (const f of funcs) {
       const g = [...f.sets.keys()].filter(k => !defs.has(k) && !/^g_|^\*.*\*$/i.test(k) && (setCount.get(k) || 0) < 2);
       if (g.length) add("info", f.line, "Hàm " + f.nm + ": biến chưa khai báo cục bộ (" + g.slice(0, 6).join(", ") + (g.length > 6 ? ", …" : "") + ") — có thể làm lệnh khác bị lẫn giá trị.");
+    }
+    for (const it of issues) {
+      if (it.verdict) continue;
+      if (it.lv === "info") { it.verdict = "skip"; it.why = "Chỉ là gợi ý, lệnh vẫn chạy. Sửa khi có thời gian."; }
+      else if (it.lv === "err" && /không có \(defun/.test(it.msg)) { it.verdict = "should"; it.why = "Nếu hàm này nằm ở file LISP khác mà bạn nạp trước thì bỏ qua; nếu không AutoCAD sẽ báo no function definition."; }
+      else if (it.lv === "err") { it.verdict = "fix"; it.why = "AutoCAD sẽ báo lỗi hoặc không nạp được file."; }
+      else { it.verdict = "should"; it.why = ""; }
     }
     return issues;
   }
@@ -1867,6 +1895,7 @@
   if (status) status.before(wrap);
   let lost = [];
   let lastIssues = [];
+  const pickMap = new Map();
   let open = false;
   box.onclick = () => { open = !open; list.style.display = open && lastIssues.length ? "block" : "none"; };
 
@@ -1881,30 +1910,44 @@
     if (!code.trim() || /^;; Vùng code AutoLISP/.test(code.trim())) { box.textContent = ""; box.style.display = "none"; list.style.display = "none"; lastIssues = []; return; }
     box.style.display = "block";
     const iss = lint(code);
-    for (const nm of lost) iss.unshift({ lv: "err", line: 0, msg: "Hàm " + nm + " có trong bản trước nhưng đã bị mất sau lần sửa của AI." });
+    for (const nm of lost) iss.unshift({ lv: "err", line: 0, msg: "Hàm " + nm + " có trong bản trước nhưng đã bị mất sau lần sửa của AI.", verdict: "fix", why: "Lệnh nào gọi hàm này sẽ lỗi. Nhờ AI khôi phục lại." });
     lastIssues = iss;
-    const nErr = iss.filter(x => x.lv === "err").length, nWarn = iss.filter(x => x.lv === "warn").length, nInfo = iss.filter(x => x.lv === "info").length;
+    const RANK = { fix: 0, should: 1, skip: 2 }; iss.sort((a, b) => (RANK[a.verdict] ?? 1) - (RANK[b.verdict] ?? 1)); // cần sửa lên trước
+    const nFix = iss.filter(x => x.verdict === "fix").length, nShould = iss.filter(x => x.verdict === "should").length, nSkip = iss.filter(x => x.verdict === "skip").length;
     box.textContent = !iss.length ? "🔎 Tự kiểm tra: ✅ không thấy lỗi rõ ràng (vẫn nên chạy thử trong AutoCAD)"
-      : "🔎 Tự kiểm tra: " + (nErr ? "❌ " + nErr + " lỗi " : "") + (nWarn ? "⚠ " + nWarn + " cảnh báo " : "") + (nInfo ? "ℹ " + nInfo + " gợi ý " : "") + (open ? "▴" : "▾ bấm để xem");
-    box.style.color = nErr ? "#d9534f" : nWarn ? "#c98a00" : "";
+      : "🔎 Tự kiểm tra: " + (nFix ? "❌ " + nFix + " cần sửa " : "") + (nShould ? "⚠ " + nShould + " nên xem " : "") + (nSkip ? "✔ " + nSkip + " bỏ qua được " : "") + (open ? "▴" : "▾ bấm để xem");
+    box.style.color = nFix ? "#d9534f" : nShould ? "#c98a00" : "";
     list.innerHTML = "";
+    const BADGE = { fix: ["CẦN SỬA", "#d9534f"], should: ["NÊN XEM", "#c98a00"], skip: ["BỎ QUA ĐƯỢC", "#8a8a8a"] };
+    const keyOf = it => it.lv + "|" + it.msg;
+    const isPicked = it => (pickMap.has(keyOf(it)) ? pickMap.get(keyOf(it)) : it.verdict !== "skip");
+    const btn = document.createElement("button");
+    const refreshBtn = () => { const n = iss.filter(isPicked).length; btn.textContent = "🤖 Nhờ AI sửa các mục đã tích (" + n + ")"; btn.disabled = !n; };
     for (const it of iss) {
       const r = document.createElement("div");
-      r.style.cssText = "padding:2px 0;cursor:" + (it.line ? "pointer" : "default");
-      r.textContent = (it.lv === "err" ? "❌ " : it.lv === "warn" ? "⚠ " : "ℹ ") + (it.line ? "Dòng " + it.line + ": " : "") + it.msg;
-      r.onclick = e => { e.stopPropagation(); goLine(it.line); };
+      r.style.cssText = "padding:4px 0;border-bottom:1px solid rgba(128,128,128,.15)";
+      const top = document.createElement("div"); top.style.cssText = "display:flex;gap:6px;align-items:flex-start";
+      const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = isPicked(it); cb.style.cssText = "margin-top:3px;flex:none";
+      cb.onclick = e => e.stopPropagation();
+      cb.onchange = () => { pickMap.set(keyOf(it), cb.checked); refreshBtn(); };
+      const bd = BADGE[it.verdict] || BADGE.should;
+      const tag = document.createElement("span"); tag.textContent = bd[0]; tag.style.cssText = "flex:none;font-size:10px;font-weight:700;padding:1px 6px;border-radius:8px;color:#fff;background:" + bd[1] + ";margin-top:1px";
+      const tx = document.createElement("span"); tx.style.cssText = "flex:1;min-width:0;cursor:" + (it.line ? "pointer" : "default");
+      tx.textContent = (it.line ? "Dòng " + it.line + ": " : "") + it.msg;
+      tx.onclick = e => { e.stopPropagation(); goLine(it.line); };
+      top.append(cb, tag, tx); r.append(top);
+      if (it.why) { const w = document.createElement("div"); w.textContent = "→ " + it.why; w.style.cssText = "margin:2px 0 0 26px;color:#8a8a8a;font-size:11px"; r.append(w); }
       list.append(r);
     }
-    if (iss.some(x => x.lv !== "info")) {
-      const b = document.createElement("button");
-      b.type = "button"; b.textContent = "🤖 Nhờ AI sửa các lỗi này";
-      b.style.cssText = "margin:6px 0 2px;font-size:12px";
-      b.onclick = e => {
+    if (iss.length) {
+      btn.type = "button"; btn.style.cssText = "margin:6px 0 2px;font-size:12px";
+      btn.onclick = e => {
         e.stopPropagation();
-        const txt = "Sửa các lỗi sau trong code ở Editor (chỉ sửa đúng các chỗ này, giữ nguyên phần còn lại):\n" + iss.filter(x => x.lv !== "info").map(x => "- " + (x.line ? "dòng " + x.line + ": " : "") + x.msg).join("\n");
+        const pick = iss.filter(isPicked);
+        const txt = "Sửa các mục sau trong code ở Editor (chỉ sửa đúng các chỗ này, giữ nguyên phần còn lại của file):\n" + pick.map(x => "- " + (x.line ? "dòng " + x.line + ": " : "") + x.msg).join("\n");
         const pr = $("prompt"); pr.value = txt; pr.dispatchEvent(new Event("input", { bubbles: true })); pr.focus();
       };
-      list.append(b);
+      refreshBtn(); list.append(btn);
     }
     list.style.display = open && iss.length ? "block" : "none";
   }
@@ -1932,7 +1975,7 @@
     }
     prevVal = v;
     render();
-    const nErr = lastIssues.filter(x => x.lv === "err").length;
+    const nErr = lastIssues.filter(x => x.verdict === "fix").length;
     if (nErr && bigChange) { open = true; list.style.display = "block"; }
   }, 700);
   render();
