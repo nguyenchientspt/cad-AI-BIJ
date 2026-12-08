@@ -54,7 +54,7 @@ export interface Env {
   USD_VND?: string;             // ty gia quy doi hien tren giao dien (mac dinh 26000 dong/USD)
   PRICES?: string;              // JSON gia USD/1 trieu token: {"model":{"in":x,"out":y}}
 }
-const APP_VERSION = "3.9.6";
+const APP_VERSION = "3.9.8";
 const CORS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: CORS });
 const now = () => new Date().toISOString();
@@ -279,7 +279,31 @@ async function buildMemory(env: Env, conversationId: string, history: Msg[], pre
   if (summary) return { history: [...fresh, ...recent], memMsg: memBlock(summary), note: "🧠 dùng bản tóm tắt cũ" + (madeBy ? " (do " + madeBy + " tạo)" : "") };
   return { history, memMsg: null, note: "" };
 }
-const memBlock = (summary: string): Msg => ({ role: "system", content: "[TÓM TẮT PHẦN ĐẦU CUỘC TRÒ CHUYỆN — các tin cũ đã được tóm tắt để gọn; coi đây là những gì đã trao đổi và đã chốt, làm tiếp dựa trên nó]\n" + summary });
+
+// ===== v3.9.7: bảng mới nhất — chỉ giữ bảng của câu trả lời gần nhất, bảng cũ trong lịch sử thay bằng 1 dòng =====
+const TBL_RE = /(?:^|\n)((?:[ \t]*\|[^\n]*\|?[ \t]*\n)[ \t]*\|?[ \t]*:?-{2,}:?[ \t]*(?:\|[ \t]*:?-{2,}:?[ \t]*)*\|?[ \t]*\n(?:[ \t]*\|[^\n]*\n?)*)/g;
+function latestTables(h: Msg[]): { history: Msg[]; latest: string; olderN: number } {
+  let lastIdx = -1;
+  for (let i = h.length - 1; i >= 0; i--) if (h[i].role === "assistant" && (String(h[i].content).match(TBL_RE) || []).length) { lastIdx = i; break; }
+  if (lastIdx < 0) return { history: h, latest: "", olderN: 0 };
+  let olderN = 0;
+  const out = h.map((m, i) => {
+    if (m.role !== "assistant" || i === lastIdx || typeof m.content !== "string") return m;
+    const c = m.content.replace(TBL_RE, () => { olderN++; return "\n[bảng cũ — đã có bản mới hơn, KHÔNG dùng lại]\n"; });
+    return c === m.content ? m : { ...m, content: c };
+  });
+  const latest = (String(h[lastIdx].content).match(TBL_RE) || []).map(t => t.trim()).join("\n\n");
+  return { history: out, latest, olderN };
+}
+const DIAGRAM_RULES = "SƠ ĐỒ MINH HỌA (v3.9.8): web của người dùng tự vẽ khối ```mermaid thành hình. Khi một hình giúp hiểu nhanh hơn chữ — luồng xử lý/các bước của lệnh LISP, sơ đồ hệ thống điều hòa/ống gió/ống gas dạng khối, quy trình công việc, tiến độ (gantt), so sánh số liệu (pie hoặc xychart-beta) — thì thêm MỘT khối ```mermaid ngắn gọn (tối đa ~25 nút) cạnh phần giải thích. " +
+  "Quy tắc cú pháp để không lỗi: dùng flowchart TD/LR; mã nút chỉ chữ không dấu và số (A1, B2…), nhãn tiếng Việt đặt trong ngoặc kép kiểu A1[\"Dàn lạnh IU-11\"]; không dùng ký tự ( ) [ ] { } trong nhãn trừ khi nằm trong ngoặc kép; mỗi lệnh một dòng. " +
+  "Không vẽ khi câu hỏi ngắn hoặc hình không thêm giá trị; không dùng mermaid thay cho bảng số liệu (bảng vẫn dùng markdown để xuất Excel). Không chèn ảnh/link ảnh ngoài.";
+const LATEST_RULES = "QUY TẮC DỮ LIỆU MỚI NHẤT (ưu tiên cao): " +
+  "(1) Khi làm bảng/tính toán, luôn bắt đầu từ BẢNG MỚI NHẤT ở trên rồi áp thêm mọi dữ liệu/yêu cầu người dùng gửi SAU bảng đó; tuyệt đối không chép lại bảng cũ hơn. " +
+  "(2) Dữ liệu trong tin nhắn và tệp người dùng gửi gần đây luôn thắng bản tóm tắt và các câu trả lời trước; nếu bản tóm tắt nói 'thiếu dữ liệu' mà tin mới đã có thì coi như đã có. " +
+  "(3) Khi gửi lại bảng thì gửi bảng ĐẦY ĐỦ mọi dòng (kể cả dòng không đổi), không bỏ dòng.";
+
+const memBlock = (summary: string): Msg => ({ role: "system", content: "[TÓM TẮT PHẦN ĐẦU CUỘC TRÒ CHUYỆN — các tin cũ đã được tóm tắt để gọn; coi đây là những gì đã trao đổi và đã chốt, làm tiếp dựa trên nó. Nếu tin nhắn mới hơn bên dưới mâu thuẫn với tóm tắt (ví dụ đã gửi thêm dữ liệu) thì theo tin mới]\n" + summary });
 
 function trimHistory(h: Msg[], maxMsgs: number, maxChars: number): Msg[] {
   const recent = h.slice(-maxMsgs);
@@ -2564,7 +2588,8 @@ export default {
         const persist = body.persist !== false;
         if (!userText) return json({error:"Nội dung yêu cầu đang trống."},400);
         if (!conversationId) return json({error:"Thiếu mã hội thoại."},400);
-        const mem = await buildMemory(env, conversationId, fullHistory, provider, request.signal).catch(() => ({ history: fullHistory, memMsg: null as Msg | null, note: "", usage: null as any }));
+        const lt = latestTables(fullHistory);
+        const mem = await buildMemory(env, conversationId, lt.history, provider, request.signal).catch(() => ({ history: lt.history, memMsg: null as Msg | null, note: "", usage: null as any }));
         const history = mem.history;
 
         const exists = await env.DB.prepare("SELECT id FROM conversations WHERE id=?")
@@ -2638,12 +2663,14 @@ export default {
           memNote: mem.note, memUsage: (mem as any).usage || null,
           messages: [
           system,
+          { role:"system", content:DIAGRAM_RULES },
           { role:"system", content:"Trong câu trả lời, hãy nêu ngắn gọn cách tiếp cận hoặc các bước chính để người dùng hiểu giải pháp. Chỉ cung cấp tóm tắt hữu ích, không trình bày suy nghĩ nội bộ chi tiết." },
           ...(lispRules ? [{ role:"system", content:"QUY TẮC LISP RIÊNG CỦA NGƯỜI DÙNG — luôn tuân theo khi viết hoặc sửa AutoLISP (nếu quy tắc mâu thuẫn với yêu cầu trong tin nhắn thì làm theo tin nhắn):\n" + lispRules }] : []),
           ...(fileSystemMsg ? [fileSystemMsg] : []),
           ...(imagesMsg ? [imagesMsg] : []),
           ...(mem.memMsg ? [mem.memMsg] : []),
           ...history,
+          ...(lt.latest ? [{ role:"system", grp:"dyn", content:"[BẢNG MỚI NHẤT — bản AI gửi gần nhất trong cuộc trò chuyện này" + (lt.olderN ? "; " + lt.olderN + " bảng cũ hơn đã được ẩn" : "") + "]\n" + lt.latest.slice(0, 40000) + "\n\n" + LATEST_RULES }] : []),
           ...(answerMode === "explain" ? [{ role:"system", grp:"dyn", content:EXPLAIN_RULES }] : (body.mode === "code" ? [{ role:"system", grp:"dyn", content:CODE_RULES }] : [])),
           ...(images.length ? [{ role:"system", grp:"dyn", content:IMAGE_MEMORY_RULES }] : []),
           ...(autoSwitchNote ? [{ role:"system", grp:"dyn", content:autoSwitchNote }] : []),
