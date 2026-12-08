@@ -37,7 +37,7 @@
     .pinned-bar[hidden]{display:none}
     .pinned-bar label{display:flex;align-items:center;gap:6px;flex:1;min-width:200px;cursor:pointer}
     .pinned-bar button{padding:3px 8px;font-size:11px}
-    .reply-fab{position:fixed;z-index:250;padding:6px 12px;font-size:13px;background:#285e9e;border-color:#3979c1;border-radius:20px;box-shadow:0 4px 16px #0009}
+    .reply-fab{position:fixed;z-index:250;padding:8px 16px;font-size:14px;touch-action:manipulation;-webkit-user-select:none;user-select:none;background:#285e9e;border-color:#3979c1;border-radius:20px;box-shadow:0 4px 16px #0009}
     .reply-fab[hidden]{display:none}
     .reply-bar{display:flex;align-items:flex-start;gap:8px;padding:7px 9px;margin:0 0 7px;border:1px solid #3a5271;border-left:3px solid #6b8fc7;border-radius:8px;background:#172335;color:#cbdaf0;font-size:12px}
     .reply-bar[hidden]{display:none}
@@ -1438,8 +1438,17 @@
     fabText = info.text.slice(0, 1500);
     replyFab.hidden = false;
     const width = replyFab.offsetWidth || 90;
-    const touch = window.matchMedia && matchMedia("(pointer:coarse)").matches;
-    let top = touch ? info.rect.bottom + 12 : info.rect.top - 40;
+    const touch = (window.matchMedia && matchMedia("(pointer:coarse)").matches) || navigator.maxTouchPoints > 0 || "ontouchstart" in window;
+    if (touch) {
+      // v3.9.8: điện thoại — đặt nút cố định phía trên ô nhập, không che đoạn đang chọn hay menu Sao chép của iPhone
+      const comp = document.querySelector(".composer");
+      const bottom = comp ? Math.max(8, window.innerHeight - comp.getBoundingClientRect().top + 10) : 90;
+      replyFab.style.top = "auto"; replyFab.style.bottom = bottom + "px";
+      replyFab.style.left = Math.max(8, (window.innerWidth - width) / 2) + "px";
+      return;
+    }
+    replyFab.style.bottom = "auto";
+    let top = info.rect.top - 40;
     if (top < 8) top = info.rect.bottom + 12;
     top = Math.max(8, Math.min(top, window.innerHeight - 46));
     replyFab.style.top = top + "px";
@@ -1450,16 +1459,21 @@
     fabTimer = setTimeout(updateReplyFab, 120);
   });
   replyFab.addEventListener("mousedown", event => event.preventDefault());
-  replyFab.addEventListener("touchstart", event => event.preventDefault(), { passive: false });
-  replyFab.addEventListener("click", () => {
-    if (!fabText) return;
+  // v3.9.8: iPhone — chặn touchstart làm mất sự kiện click → xử lý ngay khi chạm (trước khi iOS bỏ vùng chọn)
+  let fabDone = 0;
+  const doReply = () => {
+    if (!fabText || Date.now() - fabDone < 600) return;
+    fabDone = Date.now();
     window.CAD_REPLY = fabText;
     renderReplyBar();
     replyFab.hidden = true;
-    window.getSelection().removeAllRanges();
+    try { window.getSelection().removeAllRanges(); } catch {}
     promptBox.focus();
     toast("Đã chọn đoạn để trả lời. Hãy gõ câu hỏi của bạn về đoạn này.");
-  });
+  };
+  replyFab.addEventListener("pointerdown", event => { if (event.pointerType !== "mouse") { event.preventDefault(); doReply(); } });
+  replyFab.addEventListener("touchend", event => { event.preventDefault(); doReply(); }, { passive: false });
+  replyFab.addEventListener("click", doReply);
 
   // ---- Thông báo khi trả lời xong ----
   let sendStartedAt = Date.now();
@@ -2478,4 +2492,117 @@
     } else if (autoRounds >= 2) { const s = document.createElement("div"); s.textContent = "Đã tự nhờ AI sửa 2 lần chưa được — thử đổi model mạnh hơn rồi bấm nút trên."; ul.after(s); }
   }
   new MutationObserver(() => { clearTimeout(scan._t); scan._t = setTimeout(scan, 300); }).observe(document.getElementById("messages"), { childList: true, subtree: true });
+})();
+
+/* ===== v3.9.7: phát hiện AI gửi lại bảng cũ / làm mất dòng — so với bảng mới nhất trước đó ===== */
+(() => {
+  const box = document.getElementById("messages"); if (!box) return;
+  const norm = t => (t || "").replace(/\s+/g, " ").trim().toLowerCase();
+  const tablesOf = el => [...el.querySelectorAll("table")].map(tb => {
+    const rows = [...tb.querySelectorAll("tr")].map(tr => [...tr.children].map(td => norm(td.textContent)));
+    return { head: (rows[0] || []).join("|"), keys: rows.slice(1).map(r => r[0]).filter(Boolean), sig: rows.map(r => r.join("|")).join("\n") };
+  });
+  function check(b) {
+    if (b.dataset.tblChk) return; b.dataset.tblChk = "1";
+    const now = tablesOf(b); if (!now.length) return;
+    const prev = [...box.querySelectorAll(".bubble.assistant")].filter(x => x !== b && !x.classList.contains("pending") && (x.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING));
+    const withT = prev.map(tablesOf).filter(t => t.length);
+    if (!withT.length) return;
+    const latest = withT[withT.length - 1], older = withT.slice(0, -1).flat();
+    const latestSigs = new Set(latest.map(t => t.sig));
+    const warns = [];
+    for (const t of now) {
+      if (!latestSigs.has(t.sig) && older.some(o => o.sig === t.sig)) warns.push("Bảng vừa gửi giống hệt một bảng CŨ hơn bản gần nhất — có thể AI đã gửi lại bản cũ.");
+      const same = latest.find(l => l.head === t.head);
+      if (same) { const miss = same.keys.filter(k => !t.keys.includes(k)); if (miss.length && miss.length < same.keys.length) warns.push("So với bảng gần nhất, bảng mới bị mất " + miss.length + " dòng: " + miss.slice(0, 6).join(", ") + (miss.length > 6 ? ", …" : "") + "."); }
+    }
+    if (!warns.length) return;
+    const w = document.createElement("div");
+    w.style.cssText = "margin-top:8px;padding:8px 10px;border-radius:8px;background:rgba(201,138,0,.12);border:1px solid rgba(201,138,0,.45);font-size:13px;line-height:1.5";
+    w.textContent = "⚠ " + [...new Set(warns)].join(" ");
+    const bt = document.createElement("button"); bt.type = "button"; bt.textContent = "🔁 Nhờ AI làm lại từ bảng mới nhất"; bt.style.cssText = "display:block;margin-top:6px;font-size:12px";
+    bt.onclick = () => { const pr = document.getElementById("prompt"); pr.value = "Bảng bạn vừa gửi có vẻ là bản cũ hoặc bị mất dòng (" + [...new Set(warns)].join(" ") + "). Hãy làm lại: bắt đầu từ BẢNG MỚI NHẤT, áp tất cả dữ liệu tôi đã gửi sau đó, và gửi bảng đầy đủ mọi dòng."; pr.dispatchEvent(new Event("input", { bubbles: true })); pr.focus(); };
+    w.append(bt); b.append(w);
+  }
+  new MutationObserver(muts => {
+    const added = muts.flatMap(m => [...m.addedNodes]).filter(n => n.nodeType === 1 && n.matches && n.matches(".bubble.assistant") && !n.classList.contains("pending"));
+    if (!added.length || added.length > 2) { added.forEach(n => n.dataset.tblChk = "1"); return; } // mở lại cuộc trò chuyện cũ: không kiểm tra hàng loạt
+    setTimeout(() => added.forEach(check), 300);
+  }).observe(box, { childList: true });
+})();
+
+
+/* ===== v3.9.8: Sơ đồ tự vẽ — khối ```mermaid trong câu trả lời được vẽ thành hình (không tốn tiền) ===== */
+(() => {
+  let loading = null, seq = 0;
+  const load = () => loading || (loading = new Promise((ok, bad) => {
+    if (window.mermaid) return ok(window.mermaid);
+    const sc = document.createElement("script");
+    sc.src = "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js";
+    sc.onload = () => ok(window.mermaid); sc.onerror = () => { loading = null; bad(new Error("không tải được thư viện vẽ sơ đồ (mất mạng?)")); };
+    document.head.append(sc);
+  }));
+  const dark = () => { const c = document.documentElement.className; return /th-dark/.test(c) || (!/th-light/.test(c) && matchMedia("(prefers-color-scheme: dark)").matches); };
+  const st = document.createElement("style");
+  st.textContent = `.diag{margin:8px 0;border:1px solid var(--line,#444);border-radius:10px;overflow:hidden;background:var(--panel2,transparent)}
+  .diag .dg-h{display:flex;gap:6px;align-items:center;justify-content:space-between;padding:4px 8px;font-size:12px;color:var(--muted,#999);border-bottom:1px solid var(--line,#444)}
+  .diag .dg-h button{font-size:12px;padding:2px 8px}
+  .diag .dg-b{padding:10px;overflow:auto;text-align:center;max-height:70vh}
+  .diag .dg-b svg{max-width:100%;height:auto}
+  .diag svg,.diag svg *,.dg-ov svg,.dg-ov svg *{text-transform:none!important;letter-spacing:normal!important}
+  .diag pre{margin:0;padding:8px;font-size:12px;white-space:pre-wrap;text-align:left}
+  .dg-ov{position:fixed;inset:0;z-index:400;background:#000c;display:flex;flex-direction:column}
+  .dg-ov .dg-ovb{flex:1;overflow:auto;background:#fff;margin:8px;border-radius:8px;padding:10px;touch-action:pan-x pan-y pinch-zoom}
+  .dg-ov .dg-ovb svg{width:100%;height:auto;min-width:600px}
+  .dg-ov button{margin:8px auto 0;font-size:14px;padding:6px 16px}`;
+  document.head.append(st);
+  window.CAD_DIAGRAM = code => {
+    const box = document.createElement("div"); box.className = "diag";
+    const h = document.createElement("div"); h.className = "dg-h";
+    const lab = document.createElement("span"); lab.textContent = "📈 Sơ đồ";
+    const tools = document.createElement("span");
+    const bZoom = document.createElement("button"); bZoom.type = "button"; bZoom.textContent = "⤢ Phóng to";
+    const bSvg = document.createElement("button"); bSvg.type = "button"; bSvg.textContent = "⬇ Tải ảnh";
+    const bSrc = document.createElement("button"); bSrc.type = "button"; bSrc.textContent = "</> Mã";
+    tools.append(bZoom, bSvg, bSrc); h.append(lab, tools);
+    const body = document.createElement("div"); body.className = "dg-b"; body.textContent = "Đang vẽ sơ đồ…";
+    const src = document.createElement("pre"); src.textContent = code; src.hidden = true;
+    box.append(h, body, src);
+    bSrc.onclick = () => { src.hidden = !src.hidden; };
+    let svgText = "";
+    bZoom.onclick = () => {
+      if (!svgText) return;
+      const ov = document.createElement("div"); ov.className = "dg-ov";
+      const b = document.createElement("div"); b.className = "dg-ovb"; b.innerHTML = svgText;
+      const x = document.createElement("button"); x.type = "button"; x.textContent = "✕ Đóng"; x.onclick = () => ov.remove();
+      ov.append(x, b); document.body.append(ov);
+    };
+    bSvg.onclick = async () => {
+      if (!svgText) return;
+      // xuất PNG (mở được trên iPhone/Word), lỗi thì tải SVG
+      try {
+        const svgEl = body.querySelector("svg"); const vb = svgEl.viewBox.baseVal; const w = Math.round((vb && vb.width) || svgEl.getBoundingClientRect().width), hh = Math.round((vb && vb.height) || svgEl.getBoundingClientRect().height);
+        const img = new Image(); const url = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svgText.replace(/<svg /, '<svg xmlns="http://www.w3.org/2000/svg" '));
+        await new Promise((ok, bad) => { img.onload = ok; img.onerror = bad; img.src = url; });
+        const c = document.createElement("canvas"); const k = 2; c.width = w * k; c.height = hh * k; const g = c.getContext("2d");
+        g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+        const a = document.createElement("a"); a.href = c.toDataURL("image/png"); a.download = "so-do.png"; a.click();
+      } catch {
+        const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([svgText], { type: "image/svg+xml" })); a.download = "so-do.svg"; a.click();
+      }
+    };
+    load().then(async m => {
+      m.initialize({ startOnLoad: false, securityLevel: "strict", theme: dark() ? "dark" : "default", fontFamily: "inherit", flowchart: { htmlLabels: false } });
+      const id = "dg" + Date.now().toString(36) + (seq++);
+      try {
+        const r = await m.render(id, code.trim());
+        svgText = r.svg; body.innerHTML = r.svg;
+      } catch (e) {
+        document.getElementById("d" + id)?.remove();
+        body.textContent = "⚠ Không vẽ được sơ đồ này (AI viết sai cú pháp). Mã gốc ở dưới — có thể nhờ AI vẽ lại.";
+        src.hidden = false; bZoom.disabled = bSvg.disabled = true;
+      }
+    }).catch(e => { body.textContent = "⚠ " + e.message; src.hidden = false; });
+    return box;
+  };
 })();

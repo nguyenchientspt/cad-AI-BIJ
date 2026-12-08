@@ -407,7 +407,7 @@ bv.onclick=()=>{pre.hidden=!pre.hidden;bv.textContent=pre.hidden?'Xem':'Thu gọ
 function renderMd(text,opt){opt=opt||{};let tblN=0;const root=document.createElement('div');root.className='md';const L=String(text||'').replace(/\r/g,'').split('\n');let i=0,para=[];const flush=()=>{if(para.length){const p=document.createElement('p');p.innerHTML=inl(para.join(' '));root.append(p);para=[]}};
 const isBul=x=>/^\s*[-*•]\s+/.test(x),isOrd=x=>/^\s*\d+[.)]\s+/.test(x);
 while(i<L.length){const ln=L[i];let m;
-if((m=ln.match(/^\s*```+\s*([\w+#.-]*)\s*$/))){flush();const buf=[];i++;while(i<L.length&&!/^\s*```+\s*$/.test(L[i])){buf.push(L[i]);i++}i++;{const cd=buf.join('\n');root.append(/<<<<<<<\s*SEARCH/.test(cd)?patchView(cd):codeBlock(m[1],cd))}continue}
+if((m=ln.match(/^\s*```+\s*([\w+#.-]*)\s*$/))){flush();const buf=[];i++;while(i<L.length&&!/^\s*```+\s*$/.test(L[i])){buf.push(L[i]);i++}i++;{const cd=buf.join('\n');root.append(/<<<<<<<\s*SEARCH/.test(cd)?patchView(cd):(/^mermaid$/i.test(m[1])&&window.CAD_DIAGRAM?window.CAD_DIAGRAM(cd):codeBlock(m[1],cd)))}continue}
 if(!ln.trim()){flush();i++;continue}
 if((m=ln.match(/^(#{1,4})\s+(.*)$/))){flush();const h=document.createElement('h'+(m[1].length+2));h.innerHTML=inl(m[2]);root.append(h);i++;continue}
 if(/^\s*([-*_])\1\1+\s*$/.test(ln)){flush();root.append(document.createElement('hr'));i++;continue}
@@ -509,7 +509,7 @@ $('sideHide').onclick=()=>setLY({hideSide:true});$('hideCode').onclick=()=>setLY
 $('btnShowCode').onclick=()=>setLY({hideCode:!LY.hideCode});
 $('btnFocus').onclick=()=>{const on=!(LY.hideSide&&LY.hideCode);setLY({hideSide:on,hideCode:on})};
 applyLayout();
-const UI_VER='3.9.6';
+const UI_VER='3.9.8';
 async function checkVer(){const el=$('verStatus');try{const d=await api('/api/health');if(d.version===UI_VER){el.textContent='Phiên bản '+UI_VER+' · lịch sử D1, tệp Dropbox ✓';el.style.color='#65d6a2'}else{el.textContent='⚠ Giao diện '+UI_VER+' nhưng máy chủ'+(d.version?' là '+d.version:' CHƯA cập nhật');el.style.color='#ffb86b'}}catch{el.textContent='⚠ Chưa kết nối được máy chủ';el.style.color='#ffb86b'}}
 initProviders();loadUsage();checkVer();
 loadHistory().catch(e=>toast('Chưa kết nối server: '+e.message));
