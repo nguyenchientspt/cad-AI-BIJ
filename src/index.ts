@@ -355,7 +355,8 @@ const LATEST_RULES = "QUY TẮC DỮ LIỆU MỚI NHẤT (ưu tiên cao): " +
   "(3) Mỗi bảng có sửa thì gửi bảng ĐẦY ĐỦ mọi dòng, đặt ngay dưới một dòng tiêu đề đúng tên bảng (ví dụ **Tai lanh**). " +
   "(4) SỔ BẢNG chứa cả bảng nháp/bảng trung gian/bảng tóm tắt cũ — chỉ là tư liệu tham khảo, KHÔNG phải tất cả đều phải gửi. " +
   "(5) Khi người dùng cần BẢN HOÀN THIỆN (hoặc khi bạn chốt kết quả), chỉ gửi ĐÚNG BỘ bảng của sản phẩm cuối (thường là các sheet người dùng đang dùng, ví dụ Tham so / Tai lanh / Danh gia), mỗi bảng đặt dưới đúng tên sheet và giữ tên ổn định giữa các lượt; KHÔNG kèm bảng nháp, bảng một dòng kiểu \"Danh gia - Cashier\", bảng tóm tắt hay bảng trùng nội dung. Nếu chưa rõ bộ sheet cuối gồm những gì thì hỏi lại 1 câu ngắn. " +
-  "(6) Bảng trong bộ cuối mà KHÔNG sửa thì không cần chép lại: viết tên bảng rồi dòng ⟦GIỮ «Tên bảng»⟧ — web tự chèn bản đầy đủ. Không bảo người dùng tự chép/đè từng sheet.";
+  "(6) Bảng trong bộ cuối mà KHÔNG sửa thì không cần chép lại: viết tên bảng rồi dòng ⟦GIỮ «Tên bảng»⟧ — web tự chèn bản đầy đủ. Không bảo người dùng tự chép/đè từng sheet. " +
+  "(7) v4.0: người dùng KHÔNG phải chọn sheet — bạn tự quyết bộ sheet cuối. Mỗi lần gửi bản hoàn thiện, thêm ĐÚNG MỘT dòng cuối câu trả lời: ⟦BỘ CUỐI: Tên1; Tên2; Tên3⟧ (đúng tên các bảng của bản hoàn thiện, cách nhau dấu chấm phẩy). Web ẩn dòng này và tự nhớ bộ sheet cho các lượt sau.";
 
 const memBlock = (summary: string): Msg => ({ role: "system", content: "[TÓM TẮT PHẦN ĐẦU CUỘC TRÒ CHUYỆN — các tin cũ đã được tóm tắt để gọn; coi đây là những gì đã trao đổi và đã chốt, làm tiếp dựa trên nó. Nếu tin nhắn mới hơn bên dưới mâu thuẫn với tóm tắt (ví dụ đã gửi thêm dữ liệu) thì theo tin mới]\n" + summary });
 
@@ -1557,6 +1558,20 @@ async function executeChat(env: Env, plan: ChatPlan, signal?: AbortSignal, isCan
     const ct = completeTables(String(result.text), plan.tblBook);
     if (ct.filled || ct.added) { result = { ...result, text: ct.text }; slimNote = [slimNote, "Web đã tự chèn " + ct.filled + " bảng giữ nguyên."].filter(Boolean).join(" "); }
   }
+  // v4.0: bộ sheet cuối do AI tự chốt (dòng ⟦BỘ CUỐI: …⟧); không có dòng đó mà đang xin bản hoàn thiện thì web lấy đúng các bảng của câu trả lời này
+  let finalOut: string[] | null = null;
+  if (result?.text) {
+    const txt0 = String(result.text);
+    const mk = txt0.match(/⟦\s*BỘ CUỐI\s*:\s*([^⟧]*)⟧/i);
+    if (mk) {
+      finalOut = mk[1].split(/[;；\n]/).map(x => x.replace(/[*_`]/g, "").trim()).filter(Boolean).slice(0, 30);
+      result = { ...result, text: txt0.replace(/\n?[ \t]*⟦\s*BỘ CUỐI\s*:[^⟧]*⟧[ \t]*/gi, "").trimEnd() };
+    } else if (plan.finalWanted) {
+      const names: string[] = []; let m: RegExpExecArray | null; const re = new RegExp(TBL_RE.source, "g");
+      while ((m = re.exec(txt0))) { const nm = tblName(txt0, m.index, m[1]); if (nm && !names.includes(nm)) names.push(nm); }
+      if (names.length) finalOut = names.slice(0, 30);
+    }
+  }
   if (isCanceled && await isCanceled()) throw new DOMException("Đã dừng.", "AbortError");
   const stamp = now();
         await recordUsage(env,usedProvider,result.model,result.usage);
@@ -1609,9 +1624,9 @@ async function executeChat(env: Env, plan: ChatPlan, signal?: AbortSignal, isCan
             await env.DB.batch([update,saveUser,saveAssistant]);
             await saveChatImages(env,conversationId,userMessageId,plan.imagesMem,stamp);
           }
-          return {reply:result.text,model:result.model,usage:result.usage,truncated:result.truncated,persisted:true,messages:{user_id:userMessageId,assistant_id:assistantMessageId},usd_vnd:num(env.USD_VND,26000),files:receipts,file_warning:[fileWarning,slimNote].filter(Boolean).join(' · '),memory_note:plan.memNote||'',memory_usage:plan.memUsage||null};
+          return {reply:result.text,model:result.model,usage:result.usage,truncated:result.truncated,persisted:true,messages:{user_id:userMessageId,assistant_id:assistantMessageId},usd_vnd:num(env.USD_VND,26000),files:receipts,file_warning:[fileWarning,slimNote].filter(Boolean).join(' · '),memory_note:plan.memNote||'',memory_usage:plan.memUsage||null,final_sheets:finalOut};
         }
-        return {reply:result.text,model:result.model,usage:result.usage,truncated:result.truncated,persisted:false,messages:null,usd_vnd:num(env.USD_VND,26000),files:receipts,file_warning:[fileWarning,slimNote].filter(Boolean).join(' · '),memory_note:plan.memNote||'',memory_usage:plan.memUsage||null};
+        return {reply:result.text,model:result.model,usage:result.usage,truncated:result.truncated,persisted:false,messages:null,usd_vnd:num(env.USD_VND,26000),files:receipts,file_warning:[fileWarning,slimNote].filter(Boolean).join(' · '),memory_note:plan.memNote||'',memory_usage:plan.memUsage||null,final_sheets:finalOut};
 }
 
 async function enqueueJob(env: Env, plan: ChatPlan, requestId: string): Promise<Response> {
