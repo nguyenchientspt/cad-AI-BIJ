@@ -54,7 +54,7 @@ export interface Env {
   USD_VND?: string;             // ty gia quy doi hien tren giao dien (mac dinh 26000 dong/USD)
   PRICES?: string;              // JSON gia USD/1 trieu token: {"model":{"in":x,"out":y}}
 }
-const APP_VERSION = "3.9.11";
+const APP_VERSION = "4.0.0";
 const CORS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: CORS });
 const now = () => new Date().toISOString();
@@ -1431,7 +1431,7 @@ async function runAgent(env: Env, plan: ChatPlan, signal: AbortSignal | undefine
   let usage = r.usage; const firstText = String(r.text || "");
   let ap = agentApply(base, firstText);
   if (!ap.touched) return { result: r, provider: prov, note, agent: false };
-  let code = ap.code; let fails = ap.fails; let rounds = 0;
+  let code = ap.code; let fails = ap.fails; let rounds = 0; let okTotal = ap.ok;
   let issues = lispCheck(code);
   const convo: Msg[] = [...msgs, { role: "assistant", content: firstText } as any];
   while ((fails.length || issues.length) && rounds < 3 && Date.now() < t0 + 11 * MIN && !signal?.aborted) {
@@ -1447,11 +1447,19 @@ async function runAgent(env: Env, plan: ChatPlan, signal: AbortSignal | undefine
     convo.push({ role: "assistant", content: t2 } as any);
     const ap2 = agentApply(code, t2);
     if (!ap2.touched) break;
-    code = ap2.code; fails = ap2.fails; issues = lispCheck(code);
+    code = ap2.code; fails = ap2.fails; okTotal += ap2.ok; issues = lispCheck(code);
   }
+  // v3.9.12: không áp được chỗ sửa nào → KHÔNG đưa lại bản cũ như thể là bản mới; chuyển sang cách viết lại cả file
+  if (okTotal === 0 || code === base) throw new Error("không áp được chỗ sửa nào vào file hiện tại");
+  const dOld = agentDefuns(base), dNew = agentDefuns(code);
+  const norm = (t: string) => t.replace(/;[^\n]*/g, "").replace(/\s+/g, " ").trim();
+  const chg: string[] = [], add: string[] = [], gone: string[] = [];
+  for (const [nm, r] of dNew) { const o = dOld.get(nm); if (!o) add.push(nm); else if (norm(code.slice(r.s, r.e)) !== norm(base.slice(o.s, o.e))) chg.push(nm); }
+  for (const nm of dOld.keys()) if (!dNew.has(nm)) gone.push(nm);
+  const diffLine = "\n\n✅ **Web đối chiếu với bản trước:** " + ([chg.length ? "đã sửa " + chg.length + " hàm (" + chg.slice(0, 8).join(", ") + (chg.length > 8 ? ", …" : "") + ")" : "", add.length ? "thêm " + add.length + " hàm (" + add.slice(0, 8).join(", ") + ")" : "", gone.length ? "⚠ MẤT " + gone.length + " hàm (" + gone.slice(0, 8).join(", ") + ")" : ""].filter(Boolean).join(" · ") || "chỉ đổi phần ngoài các hàm (biến, chú thích hoặc dòng nạp)") + ".";
   const remain = issues.filter(x => !baseIssues.has(x));
   const explain = firstText.replace(/```[\s\S]*?```/g, "").replace(/<<<<<<<[\s\S]*?>>>>>>>\s*REPLACE/g, "").replace(/\n{3,}/g, "\n\n").trim();
-  const tail = (rounds ? "\n\n_Web đã tự kiểm tra và cho AI sửa thêm " + rounds + " vòng._" : "") +
+  const tail = diffLine + (rounds ? "\n\n_Web đã tự kiểm tra và cho AI sửa thêm " + rounds + " vòng._" : "") +
     (fails.length ? "\n\n⚠ Còn " + fails.length + " chỗ sửa không áp được nên bị bỏ qua." : "") +
     (issues.length ? "\n\n⚠ Web vẫn thấy lỗi cấu trúc" + (remain.length === 0 ? " (các lỗi này có sẵn từ file gốc)" : remain.length < issues.length ? " (một phần có sẵn từ file gốc)" : "") + ":\n- " + issues.join("\n- ") : "");
   const text = (explain || "Đã sửa file " + name + ".") + tail + "\n\n```lisp\n" + code.replace(/\s*$/, "") + "\n```";
