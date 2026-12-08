@@ -54,7 +54,7 @@ export interface Env {
   USD_VND?: string;             // ty gia quy doi hien tren giao dien (mac dinh 26000 dong/USD)
   PRICES?: string;              // JSON gia USD/1 trieu token: {"model":{"in":x,"out":y}}
 }
-const APP_VERSION = "3.9.9";
+const APP_VERSION = "3.9.11";
 const CORS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: CORS });
 const now = () => new Date().toISOString();
@@ -329,25 +329,33 @@ function completeTables(reply: string, book: TblItem[]): { text: string; filled:
     else if (/\[bảng cũ[^\]]*\]|\(bảng giữ nguyên\)/.test(L)) { for (let k = i - 1; k >= 0; k--) { const t = lines[k].replace(/^#+\s*|[*_`]/g, "").replace(/[:：]\s*$/, "").trim(); if (t) { item = find(t); break; } } }
     if (item) { lines[i] = "\n" + item.table + "\n"; filled++; }
   }
-  let text = lines.join("\n");
-  const have = new Set<string>();
-  for (const mm of text.matchAll(TBL_RE)) have.add(tblNorm(tblName(text, mm.index || 0, mm[1])));
-  const related = [...have].some(k => byKey.has(k)) || filled > 0;
-  let added = 0;
-  if (related) {
-    const miss = book.filter(x => !have.has(x.key));
-    if (miss.length) { text += "\n\n---\n**Các bảng giữ nguyên (web tự ghép để đủ bộ):**\n\n" + miss.map(x => "**" + x.name + "**\n\n" + x.table).join("\n\n"); added = miss.length; }
-  }
+  const text = lines.join("\n"); const added = 0; // v3.9.10: không tự ghép thêm bảng — AI tự chọn bộ bảng cần giao
   return { text, filled, added };
 }
 const DIAGRAM_RULES = "SƠ ĐỒ MINH HỌA (v3.9.8): web của người dùng tự vẽ khối ```mermaid thành hình. Khi một hình giúp hiểu nhanh hơn chữ — luồng xử lý/các bước của lệnh LISP, sơ đồ hệ thống điều hòa/ống gió/ống gas dạng khối, quy trình công việc, tiến độ (gantt), so sánh số liệu (pie hoặc xychart-beta) — thì thêm MỘT khối ```mermaid ngắn gọn (tối đa ~25 nút) cạnh phần giải thích. " +
   "Quy tắc cú pháp để không lỗi: dùng flowchart TD/LR; mã nút chỉ chữ không dấu và số (A1, B2…), nhãn tiếng Việt đặt trong ngoặc kép kiểu A1[\"Dàn lạnh IU-11\"]; không dùng ký tự ( ) [ ] { } trong nhãn trừ khi nằm trong ngoặc kép; mỗi lệnh một dòng. " +
   "Không vẽ khi câu hỏi ngắn hoặc hình không thêm giá trị; không dùng mermaid thay cho bảng số liệu (bảng vẫn dùng markdown để xuất Excel). Không chèn ảnh/link ảnh ngoài.";
+// v3.9.11: bộ sheet đã chốt — bản hoàn thiện chỉ giữ đúng các sheet này
+function keepFinalSheets(reply: string, finalKeys: string[]): { text: string; dropped: number } {
+  if (!finalKeys.length) return { text: reply, dropped: 0 };
+  const want = new Set(finalKeys);
+  let dropped = 0;
+  const kept = reply.replace(/(?:^|\n)((?:[ \t]*(?:#{1,4}[^\n]*|\*\*[^\n*]+\*\*:?)[ \t]*\n+)?)((?:[ \t]*\|[^\n]*\|?[ \t]*\n)[ \t]*\|?[ \t]*:?-{2,}:?[ \t]*(?:\|[ \t]*:?-{2,}:?[ \t]*)*\|?[ \t]*\n(?:[ \t]*\|[^\n]*\n?)*)/g,
+    (all, head: string, table: string, off: number) => {
+      const nm = head.trim() ? head.replace(/^#+\s*|[*_`]/g, "").replace(/[:：]\s*$/, "").trim() : tblName(reply, off, table);
+      const key = tblNorm(nm);
+      if (!key || want.has(key) || [...want].some(w => w.includes(key) || key.includes(w))) return all;
+      dropped++; return "\n";
+    });
+  return dropped && /\|/.test(kept) ? { text: kept.replace(/\n{3,}/g, "\n\n"), dropped } : { text: reply, dropped: 0 };
+}
 const LATEST_RULES = "QUY TẮC DỮ LIỆU MỚI NHẤT (ưu tiên cao): " +
   "(1) Khi làm bảng/tính toán, luôn bắt đầu từ BẢNG MỚI NHẤT ở trên rồi áp thêm mọi dữ liệu/yêu cầu người dùng gửi SAU bảng đó; tuyệt đối không chép lại bảng cũ hơn. " +
   "(2) Dữ liệu trong tin nhắn và tệp người dùng gửi gần đây luôn thắng bản tóm tắt và các câu trả lời trước; nếu bản tóm tắt nói 'thiếu dữ liệu' mà tin mới đã có thì coi như đã có. " +
   "(3) Mỗi bảng có sửa thì gửi bảng ĐẦY ĐỦ mọi dòng, đặt ngay dưới một dòng tiêu đề đúng tên bảng (ví dụ **Tai lanh**). " +
-  "(4) Bảng KHÔNG sửa thì không cần chép lại: chỉ viết dòng tiêu đề tên bảng rồi dòng ⟦GIỮ «Tên bảng»⟧ — web sẽ tự chèn bản đầy đủ. Web luôn ghép đủ mọi bảng để người dùng nhận BẢN HOÀN THIỆN, nên không bảo người dùng tự chép/đè từng sheet.";
+  "(4) SỔ BẢNG chứa cả bảng nháp/bảng trung gian/bảng tóm tắt cũ — chỉ là tư liệu tham khảo, KHÔNG phải tất cả đều phải gửi. " +
+  "(5) Khi người dùng cần BẢN HOÀN THIỆN (hoặc khi bạn chốt kết quả), chỉ gửi ĐÚNG BỘ bảng của sản phẩm cuối (thường là các sheet người dùng đang dùng, ví dụ Tham so / Tai lanh / Danh gia), mỗi bảng đặt dưới đúng tên sheet và giữ tên ổn định giữa các lượt; KHÔNG kèm bảng nháp, bảng một dòng kiểu \"Danh gia - Cashier\", bảng tóm tắt hay bảng trùng nội dung. Nếu chưa rõ bộ sheet cuối gồm những gì thì hỏi lại 1 câu ngắn. " +
+  "(6) Bảng trong bộ cuối mà KHÔNG sửa thì không cần chép lại: viết tên bảng rồi dòng ⟦GIỮ «Tên bảng»⟧ — web tự chèn bản đầy đủ. Không bảo người dùng tự chép/đè từng sheet.";
 
 const memBlock = (summary: string): Msg => ({ role: "system", content: "[TÓM TẮT PHẦN ĐẦU CUỘC TRÒ CHUYỆN — các tin cũ đã được tóm tắt để gọn; coi đây là những gì đã trao đổi và đã chốt, làm tiếp dựa trên nó. Nếu tin nhắn mới hơn bên dưới mâu thuẫn với tóm tắt (ví dụ đã gửi thêm dữ liệu) thì theo tin mới]\n" + summary });
 
@@ -1156,7 +1164,7 @@ async function providerCall(env: Env, provider: string, modelWanted: string, mes
 type ChatPlan = {
   provider: string; wantModel: string; conversationId: string; editFromMessageId: string; editIsFirst: boolean;
   userText: string; historyContent: string; receipts: any[]; persist: boolean; capTok: number;
-  requestedAt: string; title: string; messages: Msg[]; memNote?: string; memUsage?: any; tblBook?: TblItem[]; agentCode?: string; agentName?: string; imagesMem: { name: string; mime: string; data: string }[];
+  requestedAt: string; title: string; messages: Msg[]; memNote?: string; memUsage?: any; tblBook?: TblItem[]; finalKeys?: string[]; finalWanted?: boolean; agentCode?: string; agentName?: string; imagesMem: { name: string; mime: string; data: string }[];
 };
 // v3.4.5: luu ban nen gon cac anh vua gui vao D1 sau khi tin nhan da duoc luu thanh cong
 async function saveChatImages(env: Env, conversationId: string, messageId: string, mem: { name: string; mime: string; data: string }[], stamp: string) {
@@ -1533,9 +1541,13 @@ async function executeChat(env: Env, plan: ChatPlan, signal?: AbortSignal, isCan
     result = { ...result, text: txt + join + add, truncated: !!more?.truncated, usage: result.usage || more?.usage ? sumU : null };
     slimNote = [slimNote, "File dài nên web đã tự yêu cầu AI viết tiếp " + (round + 1) + " lần và nối lại."].filter(Boolean).join(" ");
   }
+  if (plan.finalKeys && plan.finalKeys.length && plan.finalWanted && result?.text) {
+    const kf = keepFinalSheets(String(result.text), plan.finalKeys);
+    if (kf.dropped) { result = { ...result, text: kf.text }; slimNote = [slimNote, "Web đã bỏ " + kf.dropped + " bảng không thuộc bộ sheet đã chốt."].filter(Boolean).join(" "); }
+  }
   if (plan.tblBook && plan.tblBook.length && result?.text) {
     const ct = completeTables(String(result.text), plan.tblBook);
-    if (ct.filled || ct.added) { result = { ...result, text: ct.text }; slimNote = [slimNote, "Web đã tự ghép " + (ct.filled + ct.added) + " bảng giữ nguyên để ra bản hoàn thiện."].filter(Boolean).join(" "); }
+    if (ct.filled || ct.added) { result = { ...result, text: ct.text }; slimNote = [slimNote, "Web đã tự chèn " + ct.filled + " bảng giữ nguyên."].filter(Boolean).join(" "); }
   }
   if (isCanceled && await isCanceled()) throw new DOMException("Đã dừng.", "AbortError");
   const stamp = now();
@@ -2711,6 +2723,8 @@ export default {
           title: userText.replace(/\s+/g," ").slice(0,60) || "Yêu cầu",
           imagesMem: memImages,
           memNote: mem.note, memUsage: (mem as any).usage || null, tblBook: lt.book,
+          finalKeys: (Array.isArray(body.finalSheets) ? body.finalSheets : []).map((x: any) => tblNorm(String(x || ""))).filter(Boolean).slice(0, 30),
+          finalWanted: /hoan thien|ban chot|ban cuoi|chot|xuat excel|file excel|gui lai (bang|file)|tai (ve )?excel|tong hop/.test(tblNorm(userText)),
           messages: [
           system,
           { role:"system", content:DIAGRAM_RULES },
@@ -2720,6 +2734,7 @@ export default {
           ...(imagesMsg ? [imagesMsg] : []),
           ...(mem.memMsg ? [mem.memMsg] : []),
           ...history,
+          ...(Array.isArray(body.finalSheets) && body.finalSheets.length ? [{ role:"system", grp:"dyn", content:"BỘ SHEET ĐÃ CHỐT của người dùng: " + body.finalSheets.slice(0, 30).map((x: any) => "«" + String(x).slice(0, 40) + "»").join(", ") + ". Khi gửi bản hoàn thiện/Excel, CHỈ gửi đúng các sheet này (mỗi sheet là bảng đầy đủ dưới đúng tên đó); không gửi bảng nháp, bảng tóm tắt hay bảng phụ khác, và không dán lại bảng trong phần giải thích. Phần chữ tối đa 3–5 dòng." }] : []),
           ...(lt.latest ? [{ role:"system", grp:"dyn", content:"[SỔ BẢNG — bản MỚI NHẤT của từng bảng trong cuộc trò chuyện (" + lt.book.length + " bảng)]\n" + lt.latest.slice(0, 60000) + "\n\n" + LATEST_RULES }] : []),
           ...(answerMode === "explain" ? [{ role:"system", grp:"dyn", content:EXPLAIN_RULES }] : (body.mode === "code" ? [{ role:"system", grp:"dyn", content:CODE_RULES }] : [])),
           ...(images.length ? [{ role:"system", grp:"dyn", content:IMAGE_MEMORY_RULES }] : []),
