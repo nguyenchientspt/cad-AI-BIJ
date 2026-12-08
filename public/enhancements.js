@@ -1089,7 +1089,8 @@
         if (extra.length) body.textFiles = [...extra, ...(Array.isArray(body.textFiles) ? body.textFiles : [])];
       }
       {
-        const edNow = $("code").value;
+        // v3.9.12: đang xem bản cũ thì AI vẫn làm việc trên bản MỚI NHẤT (bản cũ chỉ để xem), không lấy nhầm bản đang hiện
+        const edNow = (window.CAD_VIEW && window.CAD_VIEW.active && window.CAD_VIEW.active() && window.CAD_VIEW.latest && window.CAD_VIEW.latest() != null) ? window.CAD_VIEW.latest() : $("code").value;
         // Editor trống mà cuộc trò chuyện đã có code: lấy bản mới nhất gửi kèm cho AI (không nạp vào Editor nên không lag)
         let autoLatest = null;
         if (!isRealCode(edNow) && body.conversationId && !body.largeFilePlan) {
@@ -2261,6 +2262,7 @@
   if (pc && edWrap) edWrap.before(bar);
   function hide() { bar.style.display = "none"; stash = null; }
   window.CAD_VIEW = {
+    latest() { return stash ? stash.code : null; }, // v3.9.12: bản MỚI NHẤT khi đang xem bản cũ
     show({ code, name, ranges, label, fails, exact }) {
       if (stash == null) stash = { code: ed().value, name: window.CAD_CODE_NAME };
       window.CAD_SWITCHING = true; setTimeout(() => { window.CAD_SWITCHING = false; }, 1600);
@@ -2302,7 +2304,7 @@
     active: () => stash != null
   };
   // Gửi câu hỏi mới khi đang xem bản cũ → coi như dùng bản đang xem (đóng thanh)
-  $("send").addEventListener("click", () => { if (stash) hide(); }, true);
+  $("send").addEventListener("click", () => { if (stash) { try { ed().value = stash.code; window.CAD_CODE_NAME = stash.name; updateChars(); } catch {} hide(); } }, true); // v3.9.12: gửi khi đang xem bản cũ → trả Editor về bản MỚI NHẤT rồi mới gửi
   // Mở cuộc khác → bỏ trạng thái xem
   if (typeof window.openChat === "function") { const o = window.openChat; window.openChat = async function (...a) { hide(); return o.apply(this, a); }; }
 
