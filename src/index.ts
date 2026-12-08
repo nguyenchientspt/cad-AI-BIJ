@@ -54,7 +54,7 @@ export interface Env {
   USD_VND?: string;             // ty gia quy doi hien tren giao dien (mac dinh 26000 dong/USD)
   PRICES?: string;              // JSON gia USD/1 trieu token: {"model":{"in":x,"out":y}}
 }
-const APP_VERSION = "3.9.8";
+const APP_VERSION = "3.9.9";
 const CORS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: CORS });
 const now = () => new Date().toISOString();
@@ -282,18 +282,63 @@ async function buildMemory(env: Env, conversationId: string, history: Msg[], pre
 
 // ===== v3.9.7: bảng mới nhất — chỉ giữ bảng của câu trả lời gần nhất, bảng cũ trong lịch sử thay bằng 1 dòng =====
 const TBL_RE = /(?:^|\n)((?:[ \t]*\|[^\n]*\|?[ \t]*\n)[ \t]*\|?[ \t]*:?-{2,}:?[ \t]*(?:\|[ \t]*:?-{2,}:?[ \t]*)*\|?[ \t]*\n(?:[ \t]*\|[^\n]*\n?)*)/g;
-function latestTables(h: Msg[]): { history: Msg[]; latest: string; olderN: number } {
-  let lastIdx = -1;
-  for (let i = h.length - 1; i >= 0; i--) if (h[i].role === "assistant" && (String(h[i].content).match(TBL_RE) || []).length) { lastIdx = i; break; }
-  if (lastIdx < 0) return { history: h, latest: "", olderN: 0 };
+type TblItem = { key: string; name: string; table: string };
+const tblNorm = (x: string) => x.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/đ/g, "d").replace(/[^a-z0-9]+/g, " ").trim();
+function tblName(text: string, at: number, table: string): string {
+  const before = text.slice(0, at).split("\n").map(x => x.trim()).filter(Boolean);
+  let nm = (before[before.length - 1] || "").replace(/^#+\s*|[*_`]/g, "").replace(/[:：]\s*$/, "").trim();
+  if (!nm || nm.length > 60 || /\|/.test(nm)) nm = (table.trim().split("\n")[0] || "").replace(/\|/g, " ").replace(/\s+/g, " ").trim().slice(0, 50);
+  return nm;
+}
+// v3.9.9: "sổ bảng" — giữ bản MỚI NHẤT của TỪNG bảng (theo tên/tiêu đề), không chỉ bảng của câu trả lời cuối
+function latestTables(h: Msg[]): { history: Msg[]; latest: string; olderN: number; book: TblItem[] } {
+  const book = new Map<string, TblItem>();
+  for (const m of h) {
+    if (m.role !== "assistant" || typeof m.content !== "string") continue;
+    const txt = m.content;
+    for (const mm of txt.matchAll(TBL_RE)) {
+      const t = mm[1]; const nm = tblName(txt, mm.index || 0, t); const key = tblNorm(nm) || tblNorm(t.split("\n")[0]);
+      book.set(key, { key, name: nm, table: t.trim() });
+    }
+  }
+  if (!book.size) return { history: h, latest: "", olderN: 0, book: [] };
   let olderN = 0;
-  const out = h.map((m, i) => {
-    if (m.role !== "assistant" || i === lastIdx || typeof m.content !== "string") return m;
-    const c = m.content.replace(TBL_RE, () => { olderN++; return "\n[bảng cũ — đã có bản mới hơn, KHÔNG dùng lại]\n"; });
-    return c === m.content ? m : { ...m, content: c };
+  const out = h.map(m => {
+    if (m.role !== "assistant" || typeof m.content !== "string") return m;
+    const txt = m.content;
+    const c = txt.replace(TBL_RE, (all, t, off) => { olderN++; return "\n(bảng « " + tblName(txt, off, t) + " » — bản đầy đủ mới nhất nằm ở mục SỔ BẢNG)\n"; })
+                 .replace(/\[bảng cũ — đã có bản mới hơn, KHÔNG dùng lại\]/g, "(bảng giữ nguyên)");
+    return c === txt ? m : { ...m, content: c };
   });
-  const latest = (String(h[lastIdx].content).match(TBL_RE) || []).map(t => t.trim()).join("\n\n");
-  return { history: out, latest, olderN };
+  const items = [...book.values()];
+  const latest = items.map(x => "### " + x.name + "\n" + x.table).join("\n\n");
+  return { history: out, latest, olderN, book: items };
+}
+// Sau khi AI trả lời: thay dấu giữ chỗ bằng bảng thật, bổ sung bảng còn thiếu → luôn ra BẢN HOÀN THIỆN
+function completeTables(reply: string, book: TblItem[]): { text: string; filled: number; added: number } {
+  if (!book.length) return { text: reply, filled: 0, added: 0 };
+  const byKey = new Map(book.map(x => [x.key, x]));
+  const find = (nm: string) => { const k = tblNorm(nm); if (byKey.has(k)) return byKey.get(k)!; for (const x of book) if (k && (x.key.includes(k) || k.includes(x.key))) return x; return null; };
+  let filled = 0;
+  const lines = reply.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const L = lines[i];
+    const mk = /⟦\s*GIỮ\s*«\s*([^»]+?)\s*»\s*⟧/.exec(L) || /\(bảng\s*«\s*([^»]+?)\s*»/.exec(L);
+    let item: TblItem | null = null;
+    if (mk) item = find(mk[1]);
+    else if (/\[bảng cũ[^\]]*\]|\(bảng giữ nguyên\)/.test(L)) { for (let k = i - 1; k >= 0; k--) { const t = lines[k].replace(/^#+\s*|[*_`]/g, "").replace(/[:：]\s*$/, "").trim(); if (t) { item = find(t); break; } } }
+    if (item) { lines[i] = "\n" + item.table + "\n"; filled++; }
+  }
+  let text = lines.join("\n");
+  const have = new Set<string>();
+  for (const mm of text.matchAll(TBL_RE)) have.add(tblNorm(tblName(text, mm.index || 0, mm[1])));
+  const related = [...have].some(k => byKey.has(k)) || filled > 0;
+  let added = 0;
+  if (related) {
+    const miss = book.filter(x => !have.has(x.key));
+    if (miss.length) { text += "\n\n---\n**Các bảng giữ nguyên (web tự ghép để đủ bộ):**\n\n" + miss.map(x => "**" + x.name + "**\n\n" + x.table).join("\n\n"); added = miss.length; }
+  }
+  return { text, filled, added };
 }
 const DIAGRAM_RULES = "SƠ ĐỒ MINH HỌA (v3.9.8): web của người dùng tự vẽ khối ```mermaid thành hình. Khi một hình giúp hiểu nhanh hơn chữ — luồng xử lý/các bước của lệnh LISP, sơ đồ hệ thống điều hòa/ống gió/ống gas dạng khối, quy trình công việc, tiến độ (gantt), so sánh số liệu (pie hoặc xychart-beta) — thì thêm MỘT khối ```mermaid ngắn gọn (tối đa ~25 nút) cạnh phần giải thích. " +
   "Quy tắc cú pháp để không lỗi: dùng flowchart TD/LR; mã nút chỉ chữ không dấu và số (A1, B2…), nhãn tiếng Việt đặt trong ngoặc kép kiểu A1[\"Dàn lạnh IU-11\"]; không dùng ký tự ( ) [ ] { } trong nhãn trừ khi nằm trong ngoặc kép; mỗi lệnh một dòng. " +
@@ -301,7 +346,8 @@ const DIAGRAM_RULES = "SƠ ĐỒ MINH HỌA (v3.9.8): web của người dùng t
 const LATEST_RULES = "QUY TẮC DỮ LIỆU MỚI NHẤT (ưu tiên cao): " +
   "(1) Khi làm bảng/tính toán, luôn bắt đầu từ BẢNG MỚI NHẤT ở trên rồi áp thêm mọi dữ liệu/yêu cầu người dùng gửi SAU bảng đó; tuyệt đối không chép lại bảng cũ hơn. " +
   "(2) Dữ liệu trong tin nhắn và tệp người dùng gửi gần đây luôn thắng bản tóm tắt và các câu trả lời trước; nếu bản tóm tắt nói 'thiếu dữ liệu' mà tin mới đã có thì coi như đã có. " +
-  "(3) Khi gửi lại bảng thì gửi bảng ĐẦY ĐỦ mọi dòng (kể cả dòng không đổi), không bỏ dòng.";
+  "(3) Mỗi bảng có sửa thì gửi bảng ĐẦY ĐỦ mọi dòng, đặt ngay dưới một dòng tiêu đề đúng tên bảng (ví dụ **Tai lanh**). " +
+  "(4) Bảng KHÔNG sửa thì không cần chép lại: chỉ viết dòng tiêu đề tên bảng rồi dòng ⟦GIỮ «Tên bảng»⟧ — web sẽ tự chèn bản đầy đủ. Web luôn ghép đủ mọi bảng để người dùng nhận BẢN HOÀN THIỆN, nên không bảo người dùng tự chép/đè từng sheet.";
 
 const memBlock = (summary: string): Msg => ({ role: "system", content: "[TÓM TẮT PHẦN ĐẦU CUỘC TRÒ CHUYỆN — các tin cũ đã được tóm tắt để gọn; coi đây là những gì đã trao đổi và đã chốt, làm tiếp dựa trên nó. Nếu tin nhắn mới hơn bên dưới mâu thuẫn với tóm tắt (ví dụ đã gửi thêm dữ liệu) thì theo tin mới]\n" + summary });
 
@@ -1110,7 +1156,7 @@ async function providerCall(env: Env, provider: string, modelWanted: string, mes
 type ChatPlan = {
   provider: string; wantModel: string; conversationId: string; editFromMessageId: string; editIsFirst: boolean;
   userText: string; historyContent: string; receipts: any[]; persist: boolean; capTok: number;
-  requestedAt: string; title: string; messages: Msg[]; memNote?: string; memUsage?: any; agentCode?: string; agentName?: string; imagesMem: { name: string; mime: string; data: string }[];
+  requestedAt: string; title: string; messages: Msg[]; memNote?: string; memUsage?: any; tblBook?: TblItem[]; agentCode?: string; agentName?: string; imagesMem: { name: string; mime: string; data: string }[];
 };
 // v3.4.5: luu ban nen gon cac anh vua gui vao D1 sau khi tin nhan da duoc luu thanh cong
 async function saveChatImages(env: Env, conversationId: string, messageId: string, mem: { name: string; mime: string; data: string }[], stamp: string) {
@@ -1486,6 +1532,10 @@ async function executeChat(env: Env, plan: ChatPlan, signal?: AbortSignal, isCan
     sumU.cost_usd = (u1.cost_usd == null && u2.cost_usd == null) ? null : (Number(u1.cost_usd) || 0) + (Number(u2.cost_usd) || 0);
     result = { ...result, text: txt + join + add, truncated: !!more?.truncated, usage: result.usage || more?.usage ? sumU : null };
     slimNote = [slimNote, "File dài nên web đã tự yêu cầu AI viết tiếp " + (round + 1) + " lần và nối lại."].filter(Boolean).join(" ");
+  }
+  if (plan.tblBook && plan.tblBook.length && result?.text) {
+    const ct = completeTables(String(result.text), plan.tblBook);
+    if (ct.filled || ct.added) { result = { ...result, text: ct.text }; slimNote = [slimNote, "Web đã tự ghép " + (ct.filled + ct.added) + " bảng giữ nguyên để ra bản hoàn thiện."].filter(Boolean).join(" "); }
   }
   if (isCanceled && await isCanceled()) throw new DOMException("Đã dừng.", "AbortError");
   const stamp = now();
@@ -2660,7 +2710,7 @@ export default {
           requestedAt: now(),
           title: userText.replace(/\s+/g," ").slice(0,60) || "Yêu cầu",
           imagesMem: memImages,
-          memNote: mem.note, memUsage: (mem as any).usage || null,
+          memNote: mem.note, memUsage: (mem as any).usage || null, tblBook: lt.book,
           messages: [
           system,
           { role:"system", content:DIAGRAM_RULES },
@@ -2670,7 +2720,7 @@ export default {
           ...(imagesMsg ? [imagesMsg] : []),
           ...(mem.memMsg ? [mem.memMsg] : []),
           ...history,
-          ...(lt.latest ? [{ role:"system", grp:"dyn", content:"[BẢNG MỚI NHẤT — bản AI gửi gần nhất trong cuộc trò chuyện này" + (lt.olderN ? "; " + lt.olderN + " bảng cũ hơn đã được ẩn" : "") + "]\n" + lt.latest.slice(0, 40000) + "\n\n" + LATEST_RULES }] : []),
+          ...(lt.latest ? [{ role:"system", grp:"dyn", content:"[SỔ BẢNG — bản MỚI NHẤT của từng bảng trong cuộc trò chuyện (" + lt.book.length + " bảng)]\n" + lt.latest.slice(0, 60000) + "\n\n" + LATEST_RULES }] : []),
           ...(answerMode === "explain" ? [{ role:"system", grp:"dyn", content:EXPLAIN_RULES }] : (body.mode === "code" ? [{ role:"system", grp:"dyn", content:CODE_RULES }] : [])),
           ...(images.length ? [{ role:"system", grp:"dyn", content:IMAGE_MEMORY_RULES }] : []),
           ...(autoSwitchNote ? [{ role:"system", grp:"dyn", content:autoSwitchNote }] : []),
