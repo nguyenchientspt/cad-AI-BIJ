@@ -953,7 +953,7 @@ function pickAt(p, tol, filt) {
 // ---------- BIEN HE THONG ----------
 const VARS = new Map(Object.entries({
   CMDECHO: 1, OSMODE: 0, CLAYER: "0", CTAB: "Model", ATTREQ: 1, ATTDIA: 0, ERRNO: 0, CMDNAMES: "", DIMZIN: 8, LUPREC: 4, LUNITS: 2, AUPREC: 0, AUNITS: 0,
-  TEXTSIZE: R(2.5), INSUNITS: 4, DWGNAME: "Drawing1.dwg", DWGPREFIX: "C:\\Users\\Tablet\\Documents\\", ACADVER: "24.3s (LMS Tech)", PICKFIRST: 1, ORTHOMODE: 0,
+  TEXTSIZE: R(2.5), INSUNITS: 4, DWGNAME: "Drawing1.dwg", DWGPREFIX: "C:\\Users\\Tablet\\Documents\\", ROAMABLEROOTPREFIX: "C:\\Users\\Tablet\\AppData\\Roaming\\Autodesk\\AutoCAD 2025\\R25.0\\enu\\", LOCALROOTPREFIX: "C:\\Users\\Tablet\\AppData\\Local\\Autodesk\\AutoCAD 2025\\R25.0\\enu\\", TEMPPREFIX: "C:\\Users\\Tablet\\AppData\\Local\\Temp\\", MYDOCUMENTSPREFIX: "C:\\Users\\Tablet\\Documents", ACADPREFIX: "C:\\Program Files\\Autodesk\\AutoCAD 2025\\support\\", LOGINNAME: "Tablet", PLATFORM: "Microsoft Windows NT Version 10.0 (x64)", PRODUCT: "AutoCAD", PROGRAM: "acad", LISPSYS: 1, ACADLSPASDOC: 0, SAVEFILEPATH: "C:\\Users\\Tablet\\AppData\\Local\\Temp\\", ACADVER: "24.3s (LMS Tech)", PICKFIRST: 1, ORTHOMODE: 0,
   SNAPMODE: 0, GRIDMODE: 0, TILEMODE: 1, CVPORT: 2, FILEDIA: 1, CMDDIA: 1, PDMODE: 0, PDSIZE: R(0), HIGHLIGHT: 1, CECOLOR: "BYLAYER", CELTYPE: "BYLAYER", TEXTSTYLE: "Standard",
   DWGTITLED: 1, LOCALE: "VIT", SDI: 0, EXPERT: 0, PEDITACCEPT: 1, QAFLAGS: 0, NOMUTT: 0, MIRRTEXT: 0, PLINEWID: R(0), DIMSCALE: R(1), LTSCALE: R(1), CELTSCALE: R(1), MEASUREMENT: 1, DELOBJ: 1, SAVETIME: 10, VIEWTWIST: R(0), WORLDUCS: 1, UCSORG: list(R(0), R(0), R(0))
 }));
@@ -1019,7 +1019,7 @@ function tblRec(tbl, name) {
   if (T_ === "BLOCK") { const b = DB.blocks.get(N); if (!b) return null; return list(new Pair(0, "BLOCK"), new Pair(2, b.name), new Pair(70, b.flags || 0), new Pair(10, LP(b.base)), ...(b.ids.length ? [new Pair(-2, ename(b.ids[0]))] : [])); }
   if (T_ === "APPID") return DB.appids.has(N) ? list(new Pair(0, "APPID"), new Pair(2, N), new Pair(70, 0)) : null;
   if (T_ === "STYLE") { const s = DB.styles.get(N); return s ? list(new Pair(0, "STYLE"), new Pair(2, s.name), new Pair(70, 0), new Pair(40, R(0)), new Pair(3, s.font)) : null; }
-  if (T_ === "LTYPE") return /^(CONTINUOUS|CENTER\d?|DASHED\d?|HIDDEN\d?|BYLAYER|BYBLOCK|DASHDOT|PHANTOM|DOT)$/.test(N) ? list(new Pair(0, "LTYPE"), new Pair(2, name), new Pair(70, 0)) : null;
+  if (T_ === "LTYPE") return /^(CONTINUOUS|CENTER\d?|DASHED\d?|HIDDEN\d?|BYLAYER|BYBLOCK|DASHDOT\d?|PHANTOM\d?|DOT\d?|BORDER\d?|DIVIDE\d?)$/.test(N) ? list(new Pair(0, "LTYPE"), new Pair(2, name), new Pair(70, 0)) : null;
   if (T_ === "DIMSTYLE") return N === "STANDARD" || N === "ISO-25" ? list(new Pair(0, "DIMSTYLE"), new Pair(2, name)) : null;
   if (T_ === "UCS" || T_ === "VIEW" || T_ === "VPORT") return null;
   return null;
@@ -1178,8 +1178,17 @@ def("GET_ATTR", a => ENV.dcl ? ENV.dcl.getAttr(sv(a[0]), sv(a[1])) : null);
 def("START_LIST", a => ENV.dcl ? ENV.dcl.startList(sv(a[0]), a[1] != null ? iv(a[1]) : 3, a[2] != null ? iv(a[2]) : 0) : null);
 def("ADD_LIST", a => ENV.dcl ? ENV.dcl.addList(sv(a[0])) : null);
 def("END_LIST", a => ENV.dcl ? ENV.dcl.endList() : null);
-def("CLIENT_DATA_TILE", a => null); def("DIMX_TILE", a => 100); def("DIMY_TILE", a => 20);
-def("START_IMAGE FILL_IMAGE END_IMAGE VECTOR_IMAGE SLIDE_IMAGE", a => null);
+def("CLIENT_DATA_TILE", a => null);
+function DCL_IMGCOL(c) { if (typeof c === "string") { const k = c.toLowerCase(); if (k === "graphics_background" || k === "black") return "#000000"; if (k === "graphics_foreground" || k === "white") return "#ffffff"; return "#ece9e0"; } if (c === -2 || c === -15 || c === -16) return "#ece9e0"; if (c === -18 || c === -1) return "#ffffff"; if (c === 0) return "#000000"; if (c === 7) return "#ffffff"; const m = { 1: "#ff0000", 2: "#ffff00", 3: "#00ff00", 4: "#00ffff", 5: "#0000ff", 6: "#ff00ff", 8: "#808080", 9: "#c0c0c0" }; if (m[c]) return m[c]; if (c > 9 && c < 250) { const h = Math.floor((c - 10) / 10) * 15, k = (c - 10) % 10; const l = [50, 75, 40, 65, 30, 55, 20, 45, 15, 35][k]; return `hsl(${h},${k % 2 ? 50 : 100}%,${l}%)`; } if (c >= 250 && c <= 255) return ["#333333", "#505050", "#696969", "#828282", "#bebebe", "#ffffff"][c - 250]; return "#000000"; }
+const IMG = { c: null };
+const imgTile = k => { const t = ENV.dcl && ENV.dcl.tile ? ENV.dcl.tile(sv(k)) : null; return t && t.el && t.el.getContext ? t.el : null; };
+def("DIMX_TILE", a => { const c = imgTile(a[0]); return c ? c.width : 100; });
+def("DIMY_TILE", a => { const c = imgTile(a[0]); return c ? c.height : 20; });
+def("START_IMAGE", a => { const c = imgTile(a[0]); IMG.c = c ? c.getContext("2d") : null; return a[0]; });
+def("END_IMAGE", a => { IMG.c = null; return null; });
+def("VECTOR_IMAGE", a => { const g = IMG.c; if (g) { g.strokeStyle = DCL_IMGCOL(iv(a[4])); g.lineWidth = 1; g.beginPath(); g.moveTo(nv(a[0]) + 0.5, nv(a[1]) + 0.5); g.lineTo(nv(a[2]) + 0.5, nv(a[3]) + 0.5); g.stroke(); } return a[4]; });
+def("FILL_IMAGE", a => { const g = IMG.c; if (g) { g.fillStyle = DCL_IMGCOL(iv(a[4])); g.fillRect(nv(a[0]), nv(a[1]), nv(a[2]), nv(a[3])); } return a[4]; });
+def("SLIDE_IMAGE", a => { const g = IMG.c; if (g) { g.fillStyle = "#555"; g.font = "10px sans-serif"; g.fillText("[slide]", nv(a[0]) + 2, nv(a[1]) + 12); } return a[4]; });
 sym("PAUSE").val = "\\";
 
 // ===================== CAD SIM - (command ...) =====================
@@ -1498,6 +1507,7 @@ async function invoke(o, M, args, lispMode) {
     throw new LispErr("ActiveX Server returned the error: unknown name: " + M);
   }
   if (o.kind === "BLOCKS" || o.kind === "LAYERS" || o.kind === "STYLES" || o.kind === "LTYPES" || o.kind === "DOCS" || o.kind === "DICTS" || o.kind === "SSETS" || o.kind === "LAYOUTS") {
+    if (M === "LOAD" && o.kind === "LTYPES") { const N = String(args[0]).toUpperCase(); if (/^(CONTINUOUS|CENTER\d?|DASHED\d?|HIDDEN\d?|DASHDOT\d?|PHANTOM\d?|DOT\d?|BORDER\d?|DIVIDE\d?|ACAD_ISO\d+W100)$/.test(N)) return null; throw new LispErr("Automation Error. Linetype " + args[0] + " not found in " + args[1]); }
     if (M === "ITEM") {
       const key = args[0];
       if (o.kind === "BLOCKS") { if (isNum(key)) { const names = [...DB.blocks.values()].map(b => b.name); const n = names[nv(key)]; if (!n) throw new LispErr("Automation Error. Key not found"); return new VlaObj("BLOCK", n.toUpperCase()); } const k = String(key).toUpperCase(); if (k === "*MODEL_SPACE") return MS; if (k === "*PAPER_SPACE") return PS; if (!DB.blocks.has(k)) throw new LispErr("Automation Error. Key not found"); return new VlaObj("BLOCK", k); }
@@ -1893,7 +1903,7 @@ const DCL = (() => {
         break;
       }
       case "spacer": case "spacer_0": case "spacer_1": el = document.createElement("div"); el.style.height = "6px"; break;
-      case "image": case "image_button": { el = document.createElement("div"); el.className = "dimg"; el.textContent = "[hình]"; if (ty === "image_button") el.onclick = () => st.fire(key, "", 1); if (key) st.tiles.set(key, { type: "image", el, get: () => "", set: () => {} }); break; }
+      case "image": case "image_button": { const wU = parseFloat(a.width) || 10, hU = parseFloat(a.height) || (ty === "image_button" ? 1.5 : 1); const cw = Math.max(4, Math.round(wU * 7.5)), ch = Math.max(4, Math.round(hU * 16)); el = document.createElement("canvas"); el.className = "dimc"; el.width = cw; el.height = ch; el.style.width = cw + "px"; el.style.height = ch + "px"; const bgc = String(a.color == null ? "dialog_background" : a.color).replace(/"/g, "").trim(); const bgCol = DCL_IMGCOL(/^-?\d+$/.test(bgc) ? parseInt(bgc) : bgc); const c2 = el.getContext("2d"); c2.fillStyle = bgCol; c2.fillRect(0, 0, cw, ch); if (ty === "image_button") { el.style.cursor = "pointer"; el.style.border = "1px solid #999"; el.style.borderRadius = "3px"; el.onclick = ev => { const r = el.getBoundingClientRect(); st.fire(key, "", 1, Math.round((ev.clientX - r.left) * cw / r.width), Math.round((ev.clientY - r.top) * ch / r.height)); }; } if (key) st.tiles.set(key, { type: "image", el, get: () => "", set: () => {} }); break; }
       case "slider": { el = document.createElement("input"); el.type = "range"; el.min = a.min_value || 0; el.max = a.max_value || 100; el.value = a.value || 0; el.oninput = () => st.fire(key, el.value, 1); if (key) st.tiles.set(key, { type: "slider", el, get: () => el.value, set: v => { el.value = v; } }); break; }
       default: { if (tile.children.length) { cont("col", false); } else { el = document.createElement("div"); el.className = "dtext"; el.textContent = label; } }
     }
@@ -1926,6 +1936,7 @@ const DCL = (() => {
     getAttr(k, attr) { return null; },
     mode(k, m) { const t = cur && cur.tiles.get(k); if (!t) return null; const els = t.inp ? [t.inp] : t.el.tagName === "BUTTON" ? [t.el] : [...t.el.querySelectorAll("input,select,button")]; if (m === 0) els.forEach(x => x.disabled = false); else if (m === 1) els.forEach(x => x.disabled = true); else if (m === 2 || m === 3) { const x = els[0]; if (x) { x.focus(); if (m === 3 && x.select) x.select(); } } return null; },
     action(k, expr) { if (cur) cur.actions.set(k, expr); return T; },
+    tile(k) { return cur && cur.tiles.get(String(k)); },
     _list: null,
     startList(k, op, idx) { const t = cur && cur.tiles.get(k); if (!t || !t.items) return null; this._list = { t, op, idx, items: op === 3 ? [] : t.items() }; return k; },
     addList(s) { const L = this._list; if (!L) return null; if (L.op === 1) L.items[L.idx] = s; else L.items.push(s); return s; },
