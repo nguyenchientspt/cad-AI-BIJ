@@ -74,7 +74,7 @@ body.bighist #hist{height:38vh}
     <button id="btnOpen">☰ File</button>
     <button id="btnZoom" title="Zoom toàn bộ">⤢</button>
     <button id="btnHist" title="Mở rộng dòng lệnh">▤</button>
-    <button id="btnDyn" title="Dynamic Input: gõ lệnh ngay tại con trỏ chuột">⌨ DYN</button>
+    <button id="btnDyn" title="Dynamic Input: gõ lệnh ngay tại con trỏ chuột; Space vào lệnh ngay">⌨ DYN</button>
     <div id="cmds"></div>
   </div>
   <div id="menu" hidden>
@@ -85,7 +85,7 @@ body.bighist #hist{height:38vh}
       <button id="mClear">🗑 Xóa bản vẽ</button>
     </div>
     <div id="libList"></div>
-    <div class="hint">• Gõ lệnh <b>ngay tại con trỏ chuột</b> như AutoCAD (Dynamic Input) — nút ⌨ DYN bật/tắt; ↑↓ gợi ý/lịch sử, Tab hoàn tất, Esc hủy.<br>• Nạp file .lsp → các lệnh C:xxx hiện thành nút xanh ở thanh trên.<br>• Nạp bản vẽ thật: trong AutoCAD lưu thành <b>.dxf</b> (SAVEAS → DXF) rồi nạp vào đây.<br>• Chạm 1 đối tượng để xem layer, block, attribute, xdata.<br>• Đây là giả lập: lệnh nào chưa mô phỏng sẽ báo “[Giả lập]”, kết quả cuối vẫn phải thử trong AutoCAD.</div>
+    <div class="hint">• Gõ lệnh <b>ngay tại con trỏ chuột</b> như AutoCAD (Dynamic Input) — nút ⌨ DYN bật/tắt; ↑↓ gợi ý/lịch sử, Tab hoàn tất, <b>Space vào lệnh ngay</b>, Esc hủy.<br>• Nạp file .lsp → các lệnh C:xxx hiện thành nút xanh ở thanh trên.<br>• Nạp bản vẽ thật: trong AutoCAD lưu thành <b>.dxf</b> (SAVEAS → DXF) rồi nạp vào đây.<br>• Chạm 1 đối tượng để xem layer, block, attribute, xdata.<br>• Đây là giả lập: lệnh nào chưa mô phỏng sẽ báo “[Giả lập]”, kết quả cuối vẫn phải thử trong AutoCAD.</div>
     <input type="file" id="fileLisp" multiple accept=".lsp,.lisp,.txt,.dxf,.dcl,.csv,.js,.hta,.html" hidden>
   </div>
   <div id="stage">
@@ -2036,7 +2036,12 @@ function selAll() { const f = PENDING.opts.filter || (() => true); for (const id
 inp.addEventListener("keydown", e => {
   if (e.key === "Enter") { e.preventDefault(); const t = inp.value; inp.value = ""; pushHist(t); submitText(t); }
   else if (e.key === "Escape") { escape(); }
-  else if (e.key === " " && PENDING && !PENDING.opts.spaces && PENDING.opts.kind !== "string") { e.preventDefault(); const t = inp.value; inp.value = ""; pushHist(t); submitText(t); }
+  else if (e.key === " " && !e.isComposing) {
+    // Space = Enter như AutoCAD ở dòng lệnh dưới cùng (trừ khi đang gõ biểu thức LISP/!biến)
+    const ts = inp.value.trim();
+    if (PENDING) { if (!PENDING.opts.spaces && PENDING.opts.kind !== "string") { e.preventDefault(); const t = inp.value; inp.value = ""; pushHist(t); submitText(t); } }
+    else if (!RT.busy && (ts || LASTCMD) && !ts.startsWith("(") && !ts.startsWith("!")) { e.preventDefault(); const t = inp.value; inp.value = ""; pushHist(t); submitText(t); }
+  }
   else if (e.key === "ArrowUp" && inp.value === "" && DYN.hist.length) { e.preventDefault(); DYN.hi2 = DYN.hi2 < 0 ? DYN.hist.length - 1 : Math.max(0, DYN.hi2 - 1); inp.value = DYN.hist[DYN.hi2]; }
   else if (e.key === "ArrowDown" && inp.value === "" && DYN.hi2 >= 0) { e.preventDefault(); DYN.hi2++; if (DYN.hi2 >= DYN.hist.length) { DYN.hi2 = -1; inp.value = ""; } else inp.value = DYN.hist[DYN.hi2]; }
 });
@@ -2046,7 +2051,7 @@ $("btnEsc").onclick = escape;
 document.addEventListener("keydown", e => {
   if (e.key === "Escape") { if (document.activeElement !== inp && document.activeElement !== dynInp) escape(); return; }
   // phim bat ky khi khong dung trong o nhap nao -> mo o nhap ngay tai con tro chuot (AutoCAD Dynamic Input)
-  if (!DYN.on || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+  if (!DYN.on || e.key === " " || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
   if (e.key.length !== 1 && e.key !== "Process") return;
   const ae = document.activeElement;
   if (ae === dynInp || ae === inp) return;
@@ -2097,6 +2102,9 @@ function cmdSuggest() {
   DYN.sug = m;
   DYN.sel = m.includes(t) ? -1 : 0;
   if (DYN.sel >= 0) dynSug.children[DYN.sel].classList.add("on");
+  const dh = document.createElement("div"); dh.textContent = "↑↓ chọn · Tab hoàn tất · Space/Enter vào lệnh";
+  dh.style.cssText = "color:#68758c;font-size:11px;padding:1px 8px 2px;background:none;border:none;cursor:default;pointer-events:none;letter-spacing:0";
+  dynSug.append(dh);
   positionDyn();
 }
 function submitDyn() {
@@ -2117,9 +2125,14 @@ dynInp.addEventListener("keydown", e => {
     else if (e.key === "ArrowUp" && dynInp.value === "" && DYN.hist.length) { DYN.hi = DYN.hi < 0 ? DYN.hist.length - 1 : Math.max(0, DYN.hi - 1); dynInp.value = DYN.hist[DYN.hi]; }
     else if (e.key === "ArrowDown" && dynInp.value === "" && DYN.hi >= 0) { DYN.hi++; if (DYN.hi >= DYN.hist.length) { DYN.hi = -1; dynInp.value = ""; } else dynInp.value = DYN.hist[DYN.hi]; }
   }
-  else if (e.key === " " && PENDING && !PENDING.opts.spaces && PENDING.opts.kind !== "string") { e.preventDefault(); submitDyn(); }
+  else if (e.key === " " && !e.isComposing) {
+    // Space = Enter như AutoCAD: hoàn tất gợi ý đang chọn rồi VÀO LỆNH NGAY (vd gõ "li" + Space = chạy LINE)
+    const ts = dynInp.value.trim(), lisp = ts.startsWith("(") || ts.startsWith("!");
+    if (PENDING) { if (!PENDING.opts.spaces && PENDING.opts.kind !== "string") { e.preventDefault(); submitDyn(); } }
+    else if (!RT.busy && (ts || LASTCMD) && !lisp) { e.preventDefault(); if (sugOpen && DYN.sel >= 0) dynInp.value = DYN.sug[DYN.sel]; submitDyn(); }
+  }
 });
-function syncDynBtn() { const b = $("btnDyn"); if (!b) return; b.classList.toggle("on", DYN.on); b.title = DYN.on ? "Dynamic Input đang BẬT: gõ lệnh ngay tại con trỏ chuột (bấm để tắt)" : "Dynamic Input đang TẮT (bấm để bật gõ lệnh tại con trỏ chuột)"; }
+function syncDynBtn() { const b = $("btnDyn"); if (!b) return; b.classList.toggle("on", DYN.on); b.title = DYN.on ? "Dynamic Input đang BẬT: gõ lệnh ngay tại con trỏ chuột, Space/Enter vào lệnh ngay (bấm để tắt)" : "Dynamic Input đang TẮT (bấm để bật gõ lệnh tại con trỏ chuột)"; }
 $("btnDyn").onclick = () => {
   DYN.on = !DYN.on; try { localStorage.setItem("cadsim_dyn", DYN.on ? "1" : "0"); } catch (e) {}
   syncDynBtn();
@@ -2318,7 +2331,7 @@ async function makeSample() {
 }
 // ---------- KHOI DONG ----------
 window.addEventListener("resize", resize); resize(); loop();
-print("CAD SIM — trình giả lập AutoCAD để chạy thử LISP trên trình duyệt.\nGõ lệnh NGAY TẠI CON TRỎ CHUỘT như AutoCAD (Dynamic Input) hoặc ở dòng lệnh dưới cùng; ↑↓ gợi ý/lịch sử, Tab hoàn tất tên lệnh, Esc hủy. Nút ⌨ DYN để bật/tắt.\nLệnh vẽ: LINE PLINE CIRCLE TEXT ERASE MOVE COPY INSERT ZOOM. Biểu thức LISP: (+ 1 2).\n");
+print("CAD SIM — trình giả lập AutoCAD để chạy thử LISP trên trình duyệt.\nGõ lệnh NGAY TẠI CON TRỎ CHUỘT như AutoCAD (Dynamic Input) hoặc ở dòng lệnh dưới cùng; ↑↓ gợi ý/lịch sử, Tab hoàn tất, Space/Enter vào lệnh ngay (gõ \"li\" + Space = LINE), Esc hủy. Nút ⌨ DYN để bật/tắt.\nLệnh vẽ: LINE PLINE CIRCLE TEXT ERASE MOVE COPY INSERT ZOOM. Biểu thức LISP: (+ 1 2).\n");
 setPrompt("Command:");
 (async () => {
   try { const arr = JSON.parse(localStorage.getItem("cadsim_libs") || "[]"); for (const f of arr) await loadLisp(f.name, f.text, false); } catch (e) {}
