@@ -1,3 +1,14 @@
+# public/cad.html — Dynamic Input: gõ lệnh ngay tại con trỏ chuột (như AutoCAD)
+- **Gõ bất kỳ phím nào khi chuột trên bản vẽ**: ô lệnh nổi hiện ngay tại con trỏ và đi theo con trỏ (giống Dynamic Input của AutoCAD). Enter chạy lệnh, Esc hủy, Space kết thúc nhập như dòng lệnh gốc; dòng lệnh dưới cùng vẫn dùng song song.
+- **Prompt hiện tại con trỏ**: khi lệnh đang hỏi ("Chỉ điểm đầu:", "Tâm:", "Bán kính:"...) thì câu hỏi hiển thị ngay trong ô tại con trỏ; chuột vẫn click chọn điểm được như cũ (ô không chắn chuột).
+- **Tọa độ tự điền live**: ở bước chọn điểm, ô tự hiện tọa độ theo vị trí chuột và cập nhật liên tục — đến khi bạn gõ đè bằng số; gõ "x,y" rồi Enter để chỉ điểm bằng bàn phím.
+- **Gợi ý tên lệnh**: gõ vài chữ cái hiện danh sách (lệnh dựng sẵn + lệnh C:xxx từ LISP đã nạp, có nhãn nguồn), ↑↓ di chuyển, Tab hoàn tất tên, Enter chọn mục đang sáng.
+- **Lịch sử lệnh**: ↑↓ (khi ô trống) gọi lại lệnh/giá trị vừa gõ, dùng được ở cả ô DYN và dòng lệnh dưới.
+- **Con trỏ chữ thập xuyên màn hình** tại vị trí chuột (đậm hơn khi lệnh đang chờ nhập), pointer-events của ô không cản click chọn đối tượng/điểm.
+- **Nút ⌨ DYN** trên thanh công cụ bật/tắt (mặc định bật trên desktop, tắt trên thiết bị cảm ứng; ghi nhớ theo trình duyệt — localStorage `cadsim_dyn`).
+- Tự nhả focus khỏi dòng lệnh dưới sau khi lệnh chạy xong để phím gõ tiếp theo mở ô DYN (chỉ khi DYN đang bật).
+- Sửa lỗi sẵn có: selector CSS `#htaFab[hidden]` trong file cũ bị lỗi chính tả (thiếu "[h") khiến quy tắc ẩn nút "Mở lại giao diện" vô hiệu.
+
 # v3.4.7
 - **Hàng nhập chat gọn hơn — chọn model xuống chung hàng "Lưu lịch sử"**:
   - Ô chọn nhà cung cấp + model + nút ↻ không còn chiếm riêng một hàng dưới ô nhập nữa mà được gộp vào hàng cuối cùng của khung nhập, nằm giữa ô "Lưu lịch sử" và cụm nút Đính kèm/Gửi (đúng như vùng bạn khoanh đỏ trên ảnh).
