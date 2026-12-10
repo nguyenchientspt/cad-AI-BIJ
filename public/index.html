@@ -420,7 +420,7 @@ if(ln.includes('|')&&i+1<L.length&&/^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|
 para.push(ln.trim());i++}
 flush();return root}
 /* ---- Đính kèm: ảnh, Word, Excel, PowerPoint, văn bản ---- */
-const TEXT_EXT=/\.(lsp|txt|csv|tsv|md|json|xml|dxf|scr|dcl|mnl|log)$/i,OFFICE_EXT=/\.(docx|xlsx|pptx)$/i,MAX_ATT=10,uid=()=>Math.random().toString(36).slice(2);
+const TEXT_EXT=/\.(lsp|txt|csv|tsv|md|json|xml|dxf|scr|dcl|mnl|log|ts|tsx|js|jsx|mjs|cjs|html|htm|css|py|bas|cls|frm|vbs|hta|sql|yaml|yml|toml|ini|cfg|sh|bat|ps1|jsonc|lisp)$/i,OFFICE_EXT=/\.(docx|xlsx|pptx)$/i,MAX_ATT=10,uid=()=>Math.random().toString(36).slice(2);
 async function unzip(buf){const u8=new Uint8Array(buf),dv=new DataView(buf);let e=u8.length-22;while(e>=0&&dv.getUint32(e,true)!==0x06054b50)e--;if(e<0)throw Error('không phải file Office hợp lệ');const n=dv.getUint16(e+10,true);let p=dv.getUint32(e+16,true);const files={};
 for(let i=0;i<n;i++){if(dv.getUint32(p,true)!==0x02014b50)break;const method=dv.getUint16(p+10,true),csize=dv.getUint32(p+20,true),usize=dv.getUint32(p+24,true),nl=dv.getUint16(p+28,true),el=dv.getUint16(p+30,true),cl=dv.getUint16(p+32,true),lho=dv.getUint32(p+42,true);const name=new TextDecoder().decode(u8.subarray(p+46,p+46+nl));files[name]={method,csize,usize,lho};p+=46+nl+el+cl}
 return{files,names:Object.keys(files),async read(name){const f=files[name];if(!f)return null;if(f.usize>60*1024*1024)throw Error('mục quá lớn');const lp=f.lho,st=lp+30+dv.getUint16(lp+26,true)+dv.getUint16(lp+28,true),data=u8.subarray(st,st+f.csize);if(f.method===0)return data.slice();if(f.method!==8)throw Error('kiểu nén không hỗ trợ');return new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer())},async text(name){const b=await this.read(name);return b?new TextDecoder('utf-8').decode(b):null}}}
@@ -511,7 +511,7 @@ $('sideHide').onclick=()=>setLY({hideSide:true});$('hideCode').onclick=()=>setLY
 $('btnShowCode').onclick=()=>setLY({hideCode:!LY.hideCode});
 $('btnFocus').onclick=()=>{const on=!(LY.hideSide&&LY.hideCode);setLY({hideSide:on,hideCode:on})};
 applyLayout();
-const UI_VER='4.1.0';
+const UI_VER='4.1.1';
 async function checkVer(){const el=$('verStatus');try{const d=await api('/api/health');if(d.version===UI_VER){el.textContent='Phiên bản '+UI_VER+' · lịch sử D1, tệp Dropbox ✓';el.style.color='#65d6a2'}else{el.textContent='⚠ Giao diện '+UI_VER+' nhưng máy chủ'+(d.version?' là '+d.version:' CHƯA cập nhật');el.style.color='#ffb86b'}}catch{el.textContent='⚠ Chưa kết nối được máy chủ';el.style.color='#ffb86b'}}
 initProviders();loadUsage();checkVer();
 loadHistory().catch(e=>toast('Chưa kết nối server: '+e.message));
