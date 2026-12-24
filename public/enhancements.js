@@ -2104,14 +2104,14 @@
     box.className = "verCard";
     box.style.cssText = "margin:8px 0 2px;padding:8px 10px;border:1px solid rgba(128,128,128,.35);border-radius:10px;font-size:13px;line-height:1.5";
     const head = document.createElement("div");
-    head.innerHTML = "📄 <b></b> · bản " + no + " · " + Number(v.lines || 0).toLocaleString("vi-VN") + " dòng" + (no === versions.length ? " · <span style='color:#2e8b57'>bản mới nhất</span>" : "");
+    head.innerHTML = "📄 <b></b> <small style='opacity:.7'>· bản " + no + " · " + Number(v.lines || 0).toLocaleString("vi-VN") + " dòng" + (no === versions.length ? " · mới nhất" : "") + "</small>";
     head.querySelector("b").textContent = v.name;
     box.append(head);
     const act = document.createElement("div");
     act.style.cssText = "margin-top:6px;display:flex;gap:6px;flex-wrap:wrap";
-    const b1 = document.createElement("button"); b1.type = "button"; b1.textContent = "Xem trong Editor";
+    const b1 = document.createElement("button"); b1.type = "button"; b1.textContent = "Mở Editor";
     b1.onclick = async () => { await openVersion(v); try { toast("Đã mở " + v.name + " (bản " + no + ") vào Editor."); } catch {} };
-    const b2 = document.createElement("button"); b2.type = "button"; b2.textContent = "⬇ Tải file hoàn chỉnh lúc này"; b2.className = "primary";
+    const b2 = document.createElement("button"); b2.type = "button"; b2.textContent = "⬇ Tải file"; b2.className = "primary";
     b2.onclick = async () => {
       if (v._code == null) { const r = await fetch("/api/code-versions/" + v.id); v._code = (await r.json()).code || ""; }
       const base = v.name.replace(/\.(lsp|txt)$/i, "");
@@ -2316,7 +2316,7 @@
       const c = M[i] && M[i].content || "";
       if (!parsePatchBlocks(c).length && !allLispBlocks(c)) return;
       const wrap = document.createElement("div"); wrap.className = "histBtn"; wrap.style.cssText = "margin:6px 0 2px;display:flex;gap:6px;flex-wrap:wrap";
-      const dlb = document.createElement("button"); dlb.type = "button"; dlb.className = "primary"; dlb.textContent = "⬇ Tải file hoàn chỉnh lúc này"; dlb.style.fontSize = "12px";
+      const dlb = document.createElement("button"); dlb.type = "button"; dlb.className = "primary"; dlb.textContent = "⬇ Tải file"; dlb.style.fontSize = "12px";
       dlb.onclick = async () => {
         dlb.disabled = true; const old = dlb.textContent; dlb.textContent = "Đang dựng file…";
         try {
@@ -2328,7 +2328,7 @@
         } finally { dlb.disabled = false; dlb.textContent = old; }
       };
       const btn = document.createElement("button");
-      btn.type = "button"; btn.textContent = "Xem trong Editor";
+      btn.type = "button"; btn.textContent = "Mở Editor";
       btn.style.cssText = "font-size:12px";
       btn.onclick = async () => {
         btn.disabled = true; const old = btn.textContent; btn.textContent = "Đang dựng lại…";
@@ -2607,4 +2607,118 @@
     }).catch(e => { body.textContent = "⚠ " + e.message; src.hidden = false; });
     return box;
   };
+})();
+
+
+/* ===== v4.2.0: Gọn giao diện điện thoại · chỉ giữ file hoàn thiện · AI gửi được file và ảnh ===== */
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+.bubble .verCard{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 8px!important}
+.bubble .verCard>div:first-child{flex:1;min-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bubble .verCard>div:last-child{margin-top:0!important}
+.bubble .date .expx{display:inline-flex;gap:4px;margin:0 0 0 8px;vertical-align:middle}
+.bubble .date .expx button{font-size:11px!important;padding:1px 7px!important;min-height:0!important;height:22px;border-radius:6px}
+.cb .cbdl{font-weight:600}
+.cbimg{margin:6px 0;max-width:100%;background:#fff;border-radius:8px;padding:6px;display:block}
+.cbimg img{max-width:100%;height:auto;display:block;margin:auto}
+.mdimg{max-width:100%;border-radius:8px;margin:6px 0;display:block}
+@media (max-width:850px){
+  header.top{padding:calc(4px + env(safe-area-inset-top)) 8px 4px!important;min-height:0!important;height:auto!important;flex-wrap:nowrap!important;gap:6px!important}
+  header.top>div:first-child{flex:none}
+  header.top>div:first-child>b,header.top .private{display:none!important}
+  header.top .hamb{width:36px!important;height:36px!important;min-height:0!important;padding:0!important;margin:0!important}
+  header.top button{min-height:0!important}
+  #themeBtn{width:36px!important;height:36px!important;padding:0!important;margin-left:6px!important;border-radius:10px!important;text-align:center!important}
+  #themeBtn .tt42{display:none}
+  header.top .mtabs{flex:1;padding:0!important;gap:6px!important;margin:0!important}
+  .mtabs button{height:36px!important;min-height:0!important;padding:0 6px!important;font-size:14px!important;border-radius:10px!important}
+  .cb .cbh{flex-wrap:wrap;gap:4px!important;padding:4px 6px!important}
+  .cb .cbh button{font-size:12px!important;padding:2px 8px!important;min-height:0!important;height:28px}
+  .cb .cbh .cbl{font-size:12.5px!important;flex:1 1 100%;order:-1}
+  .pchat>.head{display:none!important}
+  #messages{font-size:15px!important;line-height:1.5!important}
+  #messages .bubble{font-size:15px!important}
+  #messages .bubble p{margin:6px 0!important}
+  .composer textarea#prompt{min-height:44px!important;max-height:30vh;font-size:15px!important}
+  #autoInfo,#fileInfo{font-size:10.5px!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:2px 0 0!important}
+  #fileInfo:empty,#fileInfo.none{display:none}
+}`;
+  document.head.append(st);
+
+  const EXT = { lisp:"lsp", autolisp:"lsp", lsp:"lsp", typescript:"ts", ts:"ts", javascript:"js", js:"js", html:"html", css:"css", python:"py", py:"py", vb:"bas", vba:"bas", vbnet:"vb", bas:"bas", vbs:"vbs", vbscript:"vbs", csv:"csv", json:"json", xml:"xml", sql:"sql", dcl:"dcl", scr:"scr", md:"md", markdown:"md", txt:"txt", text:"txt", svg:"svg", yaml:"yaml", yml:"yml", bat:"bat", cmd:"bat", ps1:"ps1", powershell:"ps1", sh:"sh", bash:"sh", ini:"ini", tsv:"tsv", hta:"hta", c:"c", cpp:"cpp", cs:"cs", java:"java" };
+  const FNAME = /([\w\-.()\u00C0-\u1EF9]+\.(lsp|lisp|ts|tsx|js|mjs|html?|css|py|bas|cls|frm|vbs|vb|csv|tsv|json|xml|sql|dcl|scr|md|txt|svg|ya?ml|bat|ps1|sh|ini|cfg|hta|c|cpp|cs|java|lin|pat|mnl))\b/gi;
+  const save = (name, data, type) => { const bl = data instanceof Blob ? data : new Blob([data], { type: type || "text/plain;charset=utf-8" }); const a = document.createElement("a"); a.href = URL.createObjectURL(bl); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); };
+  const svgPng = (svg, name) => new Promise((res, rej) => {
+    const im = new Image(); const url = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+    im.onload = () => { const k = 2, w = im.naturalWidth || 800, h = im.naturalHeight || 600; const c = document.createElement("canvas"); c.width = w * k; c.height = h * k; const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(im, 0, 0, c.width, c.height); c.toBlob(b => { if (b) { save(name, b); res(); } else rej(Error("Không tạo được PNG")); }, "image/png"); };
+    im.onerror = () => rej(Error("SVG lỗi, không vẽ được")); im.src = url;
+  });
+  const isNoise = t => /^\s*✅\s*Web đối chiếu với bản trước|^\s*_?Web đã tự kiểm tra/.test(t);
+
+  function guessName(cb, lang) {
+    let n = "";
+    const m0 = (lang || "").match(FNAME); if (m0) n = m0[m0.length - 1];
+    if (!n) { let p = cb.previousElementSibling, hops = 0; while (p && hops < 1 && !n) { if (!p.classList.contains("cb")) { const ms = (p.textContent || "").match(FNAME); if (ms) n = ms[ms.length - 1]; } p = p.previousElementSibling; hops++; } }
+    if (!n) { const ext = EXT[(lang || "").toLowerCase().split(/\s/)[0]] || "txt"; n = (ext === "lsp" && window.CAD_CODE_NAME ? String(window.CAD_CODE_NAME).replace(/\s*\(.*?\)\s*/g, "") : "file." + ext); if (!/\.\w+$/.test(n)) n += "." + ext; }
+    return n.replace(/[\\/:*?"<>|]/g, "_");
+  }
+
+  function tidy() {
+    document.querySelectorAll("#messages .bubble.assistant").forEach(b => {
+      // 1. bỏ dòng "Web đối chiếu…", "Web đã tự kiểm tra…"
+      b.querySelectorAll("p,li,em,div.note").forEach(el => { if (!el.dataset.t42 && isNoise(el.textContent || "")) { el.style.display = "none"; el.dataset.t42 = 1; } });
+      const hasFile = !!b.querySelector(".verCard,.histBtn");
+      // 2. khối code
+      b.querySelectorAll(".cb").forEach(cb => {
+        const labEl = cb.querySelector(".cbl"); const lab = (labEl && labEl.textContent || "").replace(/^📄\s*/, "");
+        const lang = lab.replace(/\s*·\s*[\d.,]+\s*dòng\s*$/, "").trim();
+        const pre = cb.querySelector("pre"); const code = pre ? pre.textContent : "";
+        const isLisp = /^(lisp|autolisp|lsp|patch)?$/i.test(lang.split(/\s/)[0] || "") && /\(\s*defun|SEARCH|REPLACE|\(setq/i.test(code);
+        if (hasFile && isLisp) { cb.style.display = "none"; return; }
+        if (cb.dataset.t42) return; cb.dataset.t42 = 1;
+        const h = cb.querySelector(".cbh"); if (!h) return;
+        const name = guessName(cb, lang);
+        const dl = document.createElement("button"); dl.type = "button"; dl.className = "cbdl"; dl.textContent = "⬇ Tải"; dl.title = "Tải file " + name;
+        dl.onclick = () => save(name, code);
+        const tools = h.querySelector("div") || h; tools.prepend(dl);
+        if (labEl) labEl.textContent = "📄 " + name + " · " + code.split("\n").length + " dòng";
+        if (/^svg$/i.test(lang.split(/\s/)[0]) || (/^\s*<svg[\s>]/i.test(code) && /<\/svg>\s*$/i.test(code))) {
+          const box = document.createElement("div"); box.className = "cbimg"; const im = document.createElement("img"); im.alt = name; im.className = "zoomable";
+          im.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(code.trim()); im.onerror = () => { box.textContent = "⚠ Ảnh SVG lỗi, không hiện được."; };
+          box.append(im); cb.before(box);
+          const png = document.createElement("button"); png.type = "button"; png.textContent = "⬇ PNG"; png.onclick = () => svgPng(code.trim(), name.replace(/\.svg$/i, "") + ".png").catch(e => { try { toast(e.message); } catch {} });
+          tools.prepend(png); dl.textContent = "⬇ SVG";
+        }
+      });
+      // 3. ảnh markdown ![..](url)
+      b.querySelectorAll("p").forEach(p => {
+        if (p.dataset.i42) return; p.dataset.i42 = 1;
+        const t = p.textContent || ""; if (!/!\[[^\]]*\]\((https?:|data:image\/)[^)\s]+\)/.test(t) || p.querySelector("img")) return;
+        const re = /!\[([^\]]*)\]\(((?:https?:|data:image\/)[^)\s]+)\)/g; let m, last = 0; const frag = document.createDocumentFragment();
+        while ((m = re.exec(t))) { if (m.index > last) frag.append(t.slice(last, m.index)); const im = document.createElement("img"); im.src = m[2]; im.alt = m[1]; im.className = "mdimg zoomable"; im.loading = "lazy"; frag.append(im); last = re.lastIndex; }
+        if (last < t.length) frag.append(t.slice(last)); p.textContent = ""; p.append(frag);
+      });
+      // 4. Word/Excel: đưa vào dòng giờ cho gọn; có file hoàn thiện thì bỏ Word
+      const ex = b.querySelector(":scope > .expx"), dt = b.querySelector(":scope > .date");
+      if (ex && dt) {
+        if (hasFile) { [...ex.children].forEach((x, i, arr) => { if (/Word/.test(x.textContent) || (x.classList.contains("expdl") && arr[i - 1] && /Word/.test(arr[i - 1].textContent))) x.remove(); }); }
+        if (ex.children.length) dt.append(ex); else ex.remove();
+      }
+      // 5. thẻ file: luôn để cuối, ngay trên dòng giờ
+      const vc = b.querySelector(":scope > .verCard, :scope > .histBtn"); if (vc && dt && vc.nextElementSibling !== dt && dt.parentNode === b) b.insertBefore(vc, dt);
+    });
+    const fi = document.getElementById("fileInfo"); if (fi) fi.classList.toggle("none", /^Không có file đính kèm\.?$/.test(fi.textContent.trim()));
+  }
+  const mq42 = window.matchMedia("(max-width:850px)");
+  const placeTabs = () => { const tabs = document.querySelector(".mtabs"), top = document.querySelector("header.top"), first = top && top.firstElementChild; if (!tabs || !top) return; if (mq42.matches) { if (tabs.parentNode !== top) first.after(tabs); } else if (tabs.parentNode === top) top.after(tabs); };
+  let tb42 = null;
+  const wrapTheme = () => { if (!tb42 || tb42.querySelector(".tt42")) return; const t = tb42.textContent || ""; const m = /^(\S+)\s+(.*)$/.exec(t); if (!m) return; tb42.textContent = ""; const a = document.createElement("span"); a.textContent = m[1]; const b = document.createElement("span"); b.className = "tt42"; b.textContent = " " + m[2]; tb42.append(a, b); };
+  const initTheme = (n) => { tb42 = document.getElementById("themeBtn"); if (tb42) { wrapTheme(); new MutationObserver(wrapTheme).observe(tb42, { childList: true }); } else if (n < 20) setTimeout(() => initTheme(n + 1), 250); };
+  initTheme(0);
+  placeTabs(); if (mq42.addEventListener) mq42.addEventListener("change", placeTabs);
+  const msgs = document.getElementById("messages");
+  if (msgs) new MutationObserver(() => { clearTimeout(tidy.t); tidy.t = setTimeout(tidy, 120); }).observe(msgs, { childList: true, subtree: true });
+  const fi = document.getElementById("fileInfo"); if (fi) new MutationObserver(tidy).observe(fi, { childList: true, characterData: true, subtree: true });
+  tidy();
 })();
