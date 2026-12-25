@@ -58,7 +58,7 @@ export interface Env {
   USD_VND?: string;             // ty gia quy doi hien tren giao dien (mac dinh 26000 dong/USD)
   PRICES?: string;              // JSON gia USD/1 trieu token: {"model":{"in":x,"out":y}}
 }
-const APP_VERSION = "4.5.1";
+const APP_VERSION = "4.5.2";
 const CORS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: CORS });
 const now = () => new Date().toISOString();
@@ -388,6 +388,7 @@ async function imgWikimedia(q: string): Promise<{ url: string; credit: string } 
   return null;
 }
 // v4.5.1: ảnh THẬT của thiết bị — ưu tiên web hãng (Daikin VN…) và trang Việt Nam, qua Tavily (cùng key tra web)
+const BRAND_RE = /daikin|mitsubishi|\blg\b|panasonic|samsung|toshiba|midea|carrier|trane|gree\b|hitachi|fujitsu|york|reetech|nagakawa|funiki|casper|\bvrv\b|\bvrf\b|outdoor unit|condensing unit|condenser|chiller|cooling tower|cassette|fan coil|\bfcu\b|\bahu\b|air handling|split (air|ac|unit)|heat pump|\brxyq|\bfxfq|\bfxsq|\bfxmq/i;
 const BRAND_DOMAINS: [RegExp, string[]][] = [
   [/daikin/i, ["daikin.com.vn", "daikin.com", "daikin.co.jp", "daikin-ce.com", "daikinac.com", "daikin.com.sg", "daikin.co.th", "daikinmea.com"]],
   [/mitsubishi\s*electric|city\s*multi/i, ["mitsubishielectric.com.vn", "mitsubishielectric.com", "mitsubishi-les.com"]],
@@ -439,13 +440,15 @@ async function imgPexels(env: Env, q: string): Promise<{ url: string; credit: st
 async function imgGenerate(env: Env, prompt: string): Promise<Uint8Array> {
   if (!env.AI) throw new Error("chưa bật Workers AI (thêm \"ai\": {\"binding\": \"AI\"} vào wrangler.jsonc)");
   const out: any = await env.AI.run("@cf/black-forest-labs/flux-1-schnell", {
-    prompt: (prompt + ", photorealistic, high detail, natural lighting, professional photo, no text, no watermark, no logo").slice(0, 2000), steps: 6 });
+    prompt: (prompt + ", photorealistic, high detail, natural lighting, professional photo, unbranded, no text, no letters, no watermark, no logo, no brand name").slice(0, 2000), steps: 6 });
   const b64 = out?.image; if (!b64) throw new Error("máy vẽ ảnh không trả ảnh");
   const bin = atob(b64); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u;
 }
 async function handleImg(request: Request, env: Env, url: URL, ctx: any): Promise<Response> {
-  const kind = url.searchParams.get("src") === "ai" ? "ai" : "web";
+  let kind = url.searchParams.get("src") === "ai" ? "ai" : "web";
   const q = (url.searchParams.get("q") || "").replace(/\s+/g, " ").trim().slice(0, 400);
+  // v4.5.2: AI lỡ xin VẼ thiết bị có hãng/model → bắt buộc lấy ảnh thật, không cho vẽ (tránh logo giả, sai mẫu máy)
+  if (kind === "ai" && BRAND_RE.test(q)) kind = "web";
   if (q.length < 2) return json({ error: "Thiếu từ khoá ảnh." }, 400);
   const cache = (caches as any).default; const key = new Request("https://img-cache.local/" + kind + "/" + encodeURIComponent(q.toLowerCase()));
   try { const hit = await cache.match(key); if (hit) return hit; } catch {}
