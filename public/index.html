@@ -134,6 +134,11 @@ function fixSvg(s){s=String(s||'').trim();if(!/^<svg[\s>]/i.test(s)){const i=s.s
 function svgToPng(svg,maxW=1800){return new Promise((res,rej)=>{const im=new Image();im.onload=()=>{let w=im.naturalWidth||960,h=im.naturalHeight||540;const k=Math.min(4,maxW/w);const c=document.createElement('canvas');c.width=Math.round(w*k);c.height=Math.round(h*k);const g=c.getContext('2d');g.drawImage(im,0,0,c.width,c.height);c.toBlob(b=>b?b.arrayBuffer().then(a=>res({data:new Uint8Array(a),ext:'png',w:c.width,h:c.height})):rej(Error('PNG lỗi')),'image/png')};im.onerror=()=>rej(Error('SVG lỗi, không vẽ được'));im.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg)})}
 async function loadImg(src){let url=src;if(!/^(https?:|data:|blob:|\/)/i.test(src)){const nm=src.replace(/^attach:/i,'').trim().toLowerCase();const im=[...document.querySelectorAll('#messages img')].find(x=>(x.alt||'').toLowerCase()===nm||(x.title||'').toLowerCase().includes(nm));if(!im)throw Error('không thấy ảnh "'+src+'" trong chat');url=im.src}
 const r=await fetch(url);if(!r.ok)throw Error('không tải được ảnh');const b=await r.blob();const bm=await createImageBitmap(b);const w=bm.width,h=bm.height;let ext=/png/.test(b.type)?'png':/jpe?g/.test(b.type)?'jpeg':'';let data;if(ext&&w<=2400)data=new Uint8Array(await b.arrayBuffer());else{const k=Math.min(1,2000/w);const c=document.createElement('canvas');c.width=Math.round(w*k);c.height=Math.round(h*k);c.getContext('2d').drawImage(bm,0,0,c.width,c.height);data=new Uint8Array(await (await new Promise(r2=>c.toBlob(r2,'image/jpeg',.88))).arrayBuffer());ext='jpeg'}return{data,ext,w,h}}
+/* v4.4.1: tìm dàn slide trong câu trả lời — kể cả khi AI gói trong khối ```txt/```md hoặc viết "Slide 1: ..." */
+function slideSrc(content){const nh=t=>blocks(t).out.filter(b=>b.t==='h').length;const norm=t=>t.replace(/^\s*(?:#{1,3}\s*)?(?:\*\*)?\s*slide\s*(\d+)\s*(?:\*\*)?\s*[:：.\-–—]\s*(?:\*\*)?(.+?)(?:\*\*)?\s*$/gim,(m,n,t2)=>'## '+t2.trim()).replace(/^\s*(?:\*\*)?\s*slide\s*(\d+)\s*(?:\*\*)?\s*$/gim,'## Slide $1');
+let t=norm(String(content||''));if(nh(t)>=2)return t;
+const u=String(content||'').replace(/```(md|markdown|txt|text|plain)?[ \t]*\n([\s\S]*?)```/gi,(m,lg,body)=>{const b2=norm(body);return nh(b2)>=2||/^\s*(#|slide\s*\d)/im.test(body)?'\n'+b2+'\n':m});
+t=norm(u);return nh(t)>=2?t:''}
 async function pptx(text){const{out,title}=blocks(text);const NS='xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
 const W=12192000,H=6858000,M=457200;const slides=[];let cur=null;const lvTop=out.filter(b=>b.t==='h').reduce((m,b)=>Math.min(m,b.lv),9);const warn=[];
 const newS=(t,kind)=>{cur={t:plain(t||''),items:[],kind:kind||'body'};slides.push(cur);return cur};
@@ -240,10 +245,10 @@ tb.forEach((t,k)=>{const b=document.createElement('button');const cb=document.cr
 const note=document.createElement('small');note.className='pvnote';note.textContent='AI tự chốt bộ sheet cuối và nhớ cho các lượt sau — bạn không cần chọn. (Muốn bỏ bảng nào khỏi file thì bỏ tích ô vuông ở tên bảng.) Ô màu xanh là công thức (rê chuột/nhấn giữ để xem). Số ở đây chỉ để xem trước; Excel sẽ tự tính lại khi mở file.';body.append(note);show(Math.min(tb.length-1,sheet||0))}
 else{const pg=document.createElement('div');pg.className='pvpage';pg.append(renderMd(content,{full:true}));body.append(pg)}
 box.hidden=false;if(typeof mq!=='undefined'&&mq.matches)showTab('code');else if(typeof LY!=='undefined'&&LY.hideCode){LY.hideCode=false;saveLayout();applyLayout()}}
-function bar(content){const tb=tables(content);if(!tb.length&&String(content||'').length<300)return null;const r=document.createElement('div');r.className='expx';
+function bar(content){const tb=tables(content);if(!tb.length&&String(content||'').length<300&&!slideSrc(content))return null;const r=document.createElement('div');r.className='expx';
 const mk=(kind,label,tip)=>{const x=document.createElement('button');x.textContent=label;x.title=tip;x.onclick=()=>{try{preview(kind,content)}catch(e){download(kind,content)}};const d=document.createElement('button');d.className='expdl';d.textContent='⬇';d.title='Tải ngay .'+kind+' (không xem trước)';d.onclick=()=>download(kind,content);r.append(x,d)};
 if(tb.length)mk('xlsx','📊 Excel'+(tb.length>1?' ('+tb.length+' bảng)':''),'Xem trước bảng ở khung Code Editor, rồi tải .xlsx');
-mk('docx','📝 Word','Xem trước ở khung Code Editor, rồi tải .docx');if(blocks(content).out.filter(b=>b.t==='h').length>=2){const pp=document.createElement('button');pp.className='exppt';pp.textContent='📽 PowerPoint';pp.title='Tải .pptx — mỗi tiêu đề ## thành 1 slide';pp.onclick=()=>download('pptx',content);r.append(pp)}return r}
+mk('docx','📝 Word','Xem trước ở khung Code Editor, rồi tải .docx');const ppSrc=slideSrc(content);if(ppSrc){const pp=document.createElement('button');pp.className='exppt';pp.textContent='📽 PowerPoint';pp.title='Tải .pptx — mỗi tiêu đề ## thành 1 slide';pp.onclick=()=>download('pptx',ppSrc);r.append(pp)}return r}
 return{bar,preview,xlsx,docx,pptx,chartSvg,fixSvg,tables,num,blocks}})();
 const $=x=>document.getElementById(x);let currentId=null,localMessages=[],ATT=[],RATE=26000;
 const fmt=s=>{const d=new Date(s);if(!s||isNaN(d))return '';return new Intl.DateTimeFormat('vi-VN',{dateStyle:'short',timeStyle:'short',timeZone:'Asia/Ho_Chi_Minh'}).format(d)};
@@ -593,7 +598,7 @@ $('sideHide').onclick=()=>setLY({hideSide:true});$('hideCode').onclick=()=>setLY
 $('btnShowCode').onclick=()=>setLY({hideCode:!LY.hideCode});
 $('btnFocus').onclick=()=>{const on=!(LY.hideSide&&LY.hideCode);setLY({hideSide:on,hideCode:on})};
 applyLayout();
-const UI_VER='4.4.0';
+const UI_VER='4.4.2';
 async function checkVer(){const el=$('verStatus');try{const d=await api('/api/health');if(d.version===UI_VER){el.textContent='Phiên bản '+UI_VER+' · lịch sử D1, tệp Dropbox ✓';el.style.color='#65d6a2'}else{el.textContent='⚠ Giao diện '+UI_VER+' nhưng máy chủ'+(d.version?' là '+d.version:' CHƯA cập nhật');el.style.color='#ffb86b'}}catch{el.textContent='⚠ Chưa kết nối được máy chủ';el.style.color='#ffb86b'}}
 initProviders();loadUsage();checkVer();
 loadHistory().catch(e=>toast('Chưa kết nối server: '+e.message));
