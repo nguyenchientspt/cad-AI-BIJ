@@ -2673,7 +2673,7 @@
       b.querySelectorAll(".cb").forEach(cb => {
         const labEl = cb.querySelector(".cbl"); const lab = (labEl && labEl.textContent || "").replace(/^📄\s*/, "");
         const lang = lab.replace(/\s*·\s*[\d.,]+\s*dòng\s*$/, "").trim();
-        const pre = cb.querySelector("pre"); const code = pre ? pre.textContent : "";
+        const pre = cb.querySelector("pre"); let code = pre ? pre.textContent : "";
         const isLisp = /^(lisp|autolisp|lsp|patch)?$/i.test(lang.split(/\s/)[0] || "") && /\(\s*defun|SEARCH|REPLACE|\(setq/i.test(code);
         if (hasFile && isLisp) { cb.style.display = "none"; return; }
         if (cb.dataset.t42) return; cb.dataset.t42 = 1;
@@ -2683,12 +2683,17 @@
         dl.onclick = () => save(name, code);
         const tools = h.querySelector("div") || h; tools.prepend(dl);
         if (labEl) labEl.textContent = "📄 " + name + " · " + code.split("\n").length + " dòng";
-        if (/^svg$/i.test(lang.split(/\s/)[0]) || (/^\s*<svg[\s>]/i.test(code) && /<\/svg>\s*$/i.test(code))) {
+        const isChart = /^chart$/i.test(lang.split(/\s/)[0]) && typeof OFX !== "undefined" && OFX.chartSvg;
+        let svgCode = null; if (isChart) { try { svgCode = OFX.chartSvg(code); } catch (e) { svgCode = null; } }
+        else if (/^svg$/i.test(lang.split(/\s/)[0]) || (/^\s*<svg[\s>]/i.test(code) && /<\/svg>\s*$/i.test(code))) { try { svgCode = typeof OFX !== "undefined" && OFX.fixSvg ? OFX.fixSvg(code) : code.trim(); } catch (e) { svgCode = code.trim(); } }
+        if (svgCode) {
+          const code0 = code; code = svgCode;
           const box = document.createElement("div"); box.className = "cbimg"; const im = document.createElement("img"); im.alt = name; im.className = "zoomable";
-          im.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(code.trim()); im.onerror = () => { box.textContent = "⚠ Ảnh SVG lỗi, không hiện được."; };
+          im.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(code.trim());
+          if (isChart) { pre.textContent = code0; if (labEl) labEl.textContent = "📊 Biểu đồ"; } im.onerror = () => { box.textContent = "⚠ Ảnh SVG lỗi, không hiện được."; };
           box.append(im); cb.before(box);
           const png = document.createElement("button"); png.type = "button"; png.textContent = "⬇ PNG"; png.onclick = () => svgPng(code.trim(), name.replace(/\.svg$/i, "") + ".png").catch(e => { try { toast(e.message); } catch {} });
-          tools.prepend(png); dl.textContent = "⬇ SVG";
+          tools.prepend(png); dl.textContent = "⬇ SVG"; dl.onclick = () => save(name.replace(/\.\w+$/, "") + ".svg", code);
         }
       });
       // 3. ảnh markdown ![..](url)
@@ -2710,6 +2715,13 @@
     });
     const fi = document.getElementById("fileInfo"); if (fi) fi.classList.toggle("none", /^Không có file đính kèm\.?$/.test(fi.textContent.trim()));
   }
+  // v4.4.0: nút 🌐 tra web — bật thì AI tìm số liệu trên web trước khi trả lời
+  const webBtn = () => { const at = document.getElementById("attach"); if (!at || document.getElementById("webBtn")) return; const b = document.createElement("button"); b.id = "webBtn"; b.type = "button";
+    const on = () => { try { return localStorage.getItem("webSearch") === "1"; } catch (e) { return false; } };
+    const paint = () => { const v = on(); b.textContent = "🌐"; b.setAttribute("aria-pressed", v ? "true" : "false"); b.title = v ? "Đang bật tra web: AI tìm số liệu, thông số, giá… trên web rồi mới trả lời (có ghi nguồn). Bấm để tắt." : "Bật để AI tra web trước khi trả lời (số liệu, thông số, giá, tiêu chuẩn). Khi bạn viết 'tìm trên web', 'làm slide', 'biểu đồ'… web cũng tự tra."; b.style.cssText = "width:40px;height:40px;min-height:0;padding:0;border-radius:50%;font-size:18px;flex:none;line-height:1;" + (v ? "background:#2e6faf;border-color:#5b9be0;box-shadow:0 0 0 2px #2e6faf55" : "opacity:.75"); };
+    b.onclick = () => { try { localStorage.setItem("webSearch", on() ? "0" : "1"); } catch (e) {} paint(); try { toast(on() ? "Đã bật tra web cho các câu hỏi sau" : "Đã tắt tra web"); } catch (e) {} };
+    paint(); at.after(b); };
+  webBtn(); setTimeout(webBtn, 800);
   const mq42 = window.matchMedia("(max-width:850px)");
   const placeTabs = () => { const tabs = document.querySelector(".mtabs"), top = document.querySelector("header.top"), first = top && top.firstElementChild; if (!tabs || !top) return; if (mq42.matches) { if (tabs.parentNode !== top) first.after(tabs); } else if (tabs.parentNode === top) top.after(tabs); };
   let tb42 = null;
