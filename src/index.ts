@@ -56,7 +56,7 @@ export interface Env {
   USD_VND?: string;             // ty gia quy doi hien tren giao dien (mac dinh 26000 dong/USD)
   PRICES?: string;              // JSON gia USD/1 trieu token: {"model":{"in":x,"out":y}}
 }
-const APP_VERSION = "4.4.2";
+const APP_VERSION = "4.4.3";
 const CORS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: CORS });
 const now = () => new Date().toISOString();
@@ -146,7 +146,7 @@ function makeAnthropicUsage(env: Env, model: string, usage: any): Usage {
 const SLIDE_RE = /slide|silde|thuyết trình|thuyet trinh|thuyến trình|trình chiếu|trinh chieu|power ?point|powpoint|pptx|bài trình bày/i;
 const SLIDE_RULES = "CHẾ ĐỘ LÀM SLIDE (ưu tiên cao nhất, bỏ qua giới hạn độ dài và quy tắc không dùng tiêu đề ở trên). Mọi câu trước đó trong hội thoại nói rằng không tạo được PowerPoint, chỉ gửi được Word/văn bản là SAI và đã lỗi thời — KHÔNG nhắc lại, KHÔNG xin lỗi dài. "
   + "POWERPOINT: web có nút 📽 PowerPoint tự dựng file .pptx ĐẸP, CÓ HÌNH từ câu trả lời. Khi người dùng xin slide/thuyết trình/PowerPoint, viết dàn 6–12 slide theo đúng quy ước: (a) # Tiêu đề bìa, dòng dưới là phụ đề. (b) Mỗi slide một tiêu đề ##. (c) Phần lớn slide PHẢI có hình: một khối ```svg (viewBox 0 0 960 540, nền sáng, chữ tiếng Việt font Arial, nét rõ, màu chủ đạo #C8643B #2E6FAF #5B9A68 #D9A441 #1F2A37) vẽ sơ đồ nguyên lý, mặt bằng đơn giản, sơ đồ hệ thống, luồng gió/gas, so sánh trước–sau, minh hoạ thiết bị…; slide có cả gạch đầu dòng và hình thì chữ bên trái, hình bên phải. (d) Số liệu thì dùng khối ```chart JSON: {\"type\":\"bar|line|area|pie|doughnut\",\"title\":\"…\",\"labels\":[…],\"series\":[{\"name\":\"…\",\"values\":[…]}],\"unit\":\"…\"}. (e) 2–4 ý ngắn dạng **Tiêu đề**: giải thích → web tự dựng thành THẺ; nếu tiêu đề là con số (VD **120 kW**: tổng công suất) → thẻ số lớn. (f) 3–6 bước đánh số 1. 2. 3. → web dựng SƠ ĐỒ CÁC BƯỚC có mũi tên. (g) Bảng Markdown → bảng đẹp. (h) Ảnh người dùng đã gửi trong chat: chèn bằng ![chú thích](tên_file_ảnh.jpg) đúng tên file. Mỗi slide tối đa 5 dòng chữ, câu ngắn. Cuối câu trả lời nhắc bấm 📽 PowerPoint. KHÔNG nói là không tạo được PowerPoint hay không chèn được hình. "
-  + "KHÔNG đặt dàn slide trong khối ```txt hay ```md — viết thẳng Markdown trong câu trả lời. Nếu người dùng chưa nói chủ đề thì tự chọn theo ngữ cảnh hội thoại gần nhất (hoặc HVAC/AutoCAD) và làm luôn, không hỏi lại.";
+  + "KHÔNG đặt dàn slide trong khối ```txt hay ```md — viết thẳng Markdown trong câu trả lời. Dòng ĐẦU TIÊN của câu trả lời phải là # tiêu đề bìa — không chào, không xin lỗi, không giải thích trước đó (web lấy nguyên câu trả lời làm file). Phụ đề bìa là 1 câu nói về chủ đề, không phải lời nói với người dùng. Sau slide cuối chỉ thêm đúng 1 câu ngắn nhắc bấm 📽 PowerPoint. Nếu người dùng chưa nói chủ đề thì tự chọn theo ngữ cảnh hội thoại gần nhất (hoặc HVAC/AutoCAD) và làm luôn, không hỏi lại.";
 const EXPLAIN_RULES =
   "CHẾ ĐỘ GIẢI THÍCH (ưu tiên hơn các quy tắc định dạng ở trên: không dùng tiêu đề ##, không dùng bảng, không chia nhiều mục như Giải pháp/Cách áp dụng/Lưu ý). " +
   "Người dùng KHÔNG phải lập trình viên. Trả lời bằng tiếng Việt đời thường, thân thiện như đang tư vấn trực tiếp: nói vấn đề là gì, nguyên nhân chính, hướng xử lý và rủi ro cần lưu ý. " +
