@@ -2704,7 +2704,7 @@
         const t = p.textContent || ""; if (!/!\[[^\]]*\]\(\s*(https?:|data:image\/|web\s*:|ai\s*:)[^)]+\)/i.test(t) || p.querySelector("img")) return;
         const re = /!\[([^\]]*)\]\(\s*((?:https?:|data:image\/)[^)\s]+|(?:web|ai)\s*:[^)]+)\)/gi; let m, last = 0; const frag = document.createDocumentFragment();
         while ((m = re.exec(t))) { if (m.index > last) frag.append(t.slice(last, m.index)); const fig = document.createElement("figure"); fig.className = "mdfig"; const im = document.createElement("img"); const mk = /^(web|ai)\s*:\s*(.+)$/i.exec(m[2].trim()); im.src = mk ? "/api/img?src=" + mk[1].toLowerCase() + "&q=" + encodeURIComponent(mk[2].trim()) : m[2]; im.alt = m[1]; im.className = "mdimg zoomable"; im.loading = "lazy";
-          const cap = document.createElement("figcaption"); cap.textContent = m[1] + (mk ? (mk[1].toLowerCase() === "ai" ? " · đang vẽ ảnh mô phỏng…" : " · đang tìm ảnh…") : ""); im.onload = () => { cap.textContent = m[1] + (mk ? (mk[1].toLowerCase() === "ai" ? " · ảnh mô phỏng (AI)" : " · ảnh web") : ""); }; im.onerror = () => { cap.textContent = "⚠ " + m[1] + ": không lấy được ảnh"; im.remove(); }; if (im.complete && im.naturalWidth) im.onload();
+          const cap = document.createElement("figcaption"); cap.textContent = m[1] + (mk && mk[1].toLowerCase() === "ai" ? " · ảnh mô phỏng (AI)" : ""); im.onload = () => {}; im.onerror = () => { cap.textContent = "⚠ " + m[1] + ": không lấy được ảnh"; im.remove(); }; if (im.complete && im.naturalWidth) im.onload();
           fig.append(im, cap); frag.append(fig); last = re.lastIndex; }
         if (last < t.length) frag.append(t.slice(last)); p.textContent = ""; p.append(frag);
       });
