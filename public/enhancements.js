@@ -2062,6 +2062,7 @@
   async function save(msgIndex, before) {
     const code = ed().value;
     if (isPlaceholder(code) || code === before) return;
+    if (!/\(\s*(defun|setq|vl-|vla-|command|princ|if|foreach|while|repeat|progn)\b/i.test(code)) return; // v4.4.1: chỉ lưu bản cho code LISP, không lưu dàn ý/txt/csv
     const changes = isPlaceholder(before) ? [] : changedRanges(before, code);
     const name = window.CAD_CODE_NAME || (code.match(/\(defun\s+c:([\w-]+)/i) || [, "code"])[1] + ".lsp";
     try {
@@ -2623,6 +2624,7 @@
 .cbimg{margin:6px 0;max-width:100%;background:#fff;border-radius:8px;padding:6px;display:block}
 .cbimg img{max-width:100%;height:auto;display:block;margin:auto}
 .mdimg{max-width:100%;border-radius:8px;margin:6px 0;display:block}
+.mdfig{margin:8px 0}.mdfig img{max-height:360px;object-fit:contain;background:#0001}.mdfig figcaption{font-size:12px;opacity:.7;margin-top:2px}
 @media (max-width:850px){
   header.top{padding:calc(4px + env(safe-area-inset-top)) 8px 4px!important;min-height:0!important;height:auto!important;flex-wrap:nowrap!important;gap:6px!important}
   header.top>div:first-child{flex:none}
@@ -2699,9 +2701,11 @@
       // 3. ảnh markdown ![..](url)
       b.querySelectorAll("p").forEach(p => {
         if (p.dataset.i42) return; p.dataset.i42 = 1;
-        const t = p.textContent || ""; if (!/!\[[^\]]*\]\((https?:|data:image\/)[^)\s]+\)/.test(t) || p.querySelector("img")) return;
-        const re = /!\[([^\]]*)\]\(((?:https?:|data:image\/)[^)\s]+)\)/g; let m, last = 0; const frag = document.createDocumentFragment();
-        while ((m = re.exec(t))) { if (m.index > last) frag.append(t.slice(last, m.index)); const im = document.createElement("img"); im.src = m[2]; im.alt = m[1]; im.className = "mdimg zoomable"; im.loading = "lazy"; frag.append(im); last = re.lastIndex; }
+        const t = p.textContent || ""; if (!/!\[[^\]]*\]\(\s*(https?:|data:image\/|web\s*:|ai\s*:)[^)]+\)/i.test(t) || p.querySelector("img")) return;
+        const re = /!\[([^\]]*)\]\(\s*((?:https?:|data:image\/)[^)\s]+|(?:web|ai)\s*:[^)]+)\)/gi; let m, last = 0; const frag = document.createDocumentFragment();
+        while ((m = re.exec(t))) { if (m.index > last) frag.append(t.slice(last, m.index)); const fig = document.createElement("figure"); fig.className = "mdfig"; const im = document.createElement("img"); const mk = /^(web|ai)\s*:\s*(.+)$/i.exec(m[2].trim()); im.src = mk ? "/api/img?src=" + mk[1].toLowerCase() + "&q=" + encodeURIComponent(mk[2].trim()) : m[2]; im.alt = m[1]; im.className = "mdimg zoomable"; im.loading = "lazy";
+          const cap = document.createElement("figcaption"); cap.textContent = m[1] + (mk ? (mk[1].toLowerCase() === "ai" ? " · đang vẽ ảnh mô phỏng…" : " · đang tìm ảnh…") : ""); im.onload = () => { cap.textContent = m[1] + (mk ? (mk[1].toLowerCase() === "ai" ? " · ảnh mô phỏng (AI)" : " · ảnh web") : ""); }; im.onerror = () => { cap.textContent = "⚠ " + m[1] + ": không lấy được ảnh"; im.remove(); }; if (im.complete && im.naturalWidth) im.onload();
+          fig.append(im, cap); frag.append(fig); last = re.lastIndex; }
         if (last < t.length) frag.append(t.slice(last)); p.textContent = ""; p.append(frag);
       });
       // 4. Word/Excel: đưa vào dòng giờ cho gọn; có file hoàn thiện thì bỏ Word
