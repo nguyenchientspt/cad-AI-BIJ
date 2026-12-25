@@ -56,7 +56,7 @@ export interface Env {
   USD_VND?: string;             // ty gia quy doi hien tren giao dien (mac dinh 26000 dong/USD)
   PRICES?: string;              // JSON gia USD/1 trieu token: {"model":{"in":x,"out":y}}
 }
-const APP_VERSION = "4.4.0";
+const APP_VERSION = "4.4.2";
 const CORS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: CORS });
 const now = () => new Date().toISOString();
@@ -143,6 +143,10 @@ function makeAnthropicUsage(env: Env, model: string, usage: any): Usage {
 }
 
 // ---------- Che do tra loi "Giai thich" (tiet kiem token, danh cho nguoi khong chuyen code) ----------
+const SLIDE_RE = /slide|silde|thuyết trình|thuyet trinh|thuyến trình|trình chiếu|trinh chieu|power ?point|powpoint|pptx|bài trình bày/i;
+const SLIDE_RULES = "CHẾ ĐỘ LÀM SLIDE (ưu tiên cao nhất, bỏ qua giới hạn độ dài và quy tắc không dùng tiêu đề ở trên). Mọi câu trước đó trong hội thoại nói rằng không tạo được PowerPoint, chỉ gửi được Word/văn bản là SAI và đã lỗi thời — KHÔNG nhắc lại, KHÔNG xin lỗi dài. "
+  + "POWERPOINT: web có nút 📽 PowerPoint tự dựng file .pptx ĐẸP, CÓ HÌNH từ câu trả lời. Khi người dùng xin slide/thuyết trình/PowerPoint, viết dàn 6–12 slide theo đúng quy ước: (a) # Tiêu đề bìa, dòng dưới là phụ đề. (b) Mỗi slide một tiêu đề ##. (c) Phần lớn slide PHẢI có hình: một khối ```svg (viewBox 0 0 960 540, nền sáng, chữ tiếng Việt font Arial, nét rõ, màu chủ đạo #C8643B #2E6FAF #5B9A68 #D9A441 #1F2A37) vẽ sơ đồ nguyên lý, mặt bằng đơn giản, sơ đồ hệ thống, luồng gió/gas, so sánh trước–sau, minh hoạ thiết bị…; slide có cả gạch đầu dòng và hình thì chữ bên trái, hình bên phải. (d) Số liệu thì dùng khối ```chart JSON: {\"type\":\"bar|line|area|pie|doughnut\",\"title\":\"…\",\"labels\":[…],\"series\":[{\"name\":\"…\",\"values\":[…]}],\"unit\":\"…\"}. (e) 2–4 ý ngắn dạng **Tiêu đề**: giải thích → web tự dựng thành THẺ; nếu tiêu đề là con số (VD **120 kW**: tổng công suất) → thẻ số lớn. (f) 3–6 bước đánh số 1. 2. 3. → web dựng SƠ ĐỒ CÁC BƯỚC có mũi tên. (g) Bảng Markdown → bảng đẹp. (h) Ảnh người dùng đã gửi trong chat: chèn bằng ![chú thích](tên_file_ảnh.jpg) đúng tên file. Mỗi slide tối đa 5 dòng chữ, câu ngắn. Cuối câu trả lời nhắc bấm 📽 PowerPoint. KHÔNG nói là không tạo được PowerPoint hay không chèn được hình. "
+  + "KHÔNG đặt dàn slide trong khối ```txt hay ```md — viết thẳng Markdown trong câu trả lời. Nếu người dùng chưa nói chủ đề thì tự chọn theo ngữ cảnh hội thoại gần nhất (hoặc HVAC/AutoCAD) và làm luôn, không hỏi lại.";
 const EXPLAIN_RULES =
   "CHẾ ĐỘ GIẢI THÍCH (ưu tiên hơn các quy tắc định dạng ở trên: không dùng tiêu đề ##, không dùng bảng, không chia nhiều mục như Giải pháp/Cách áp dụng/Lưu ý). " +
   "Người dùng KHÔNG phải lập trình viên. Trả lời bằng tiếng Việt đời thường, thân thiện như đang tư vấn trực tiếp: nói vấn đề là gì, nguyên nhân chính, hướng xử lý và rủi ro cần lưu ý. " +
@@ -2553,7 +2557,8 @@ export default {
         if (!PROVIDER_IDS.includes(provider)) return json({ error: "Model không hợp lệ." }, 400);
         let wantModel = safeText(body.model, 100).trim();
         const lispRules = safeText(body.lispRules, 4000).trim();
-        const answerMode = body.mode === "explain" ? "explain" : "code";
+        const slideMode = SLIDE_RE.test(safeText(body.message, 2000));
+        const answerMode = body.mode === "explain" && !slideMode ? "explain" : "code";
         const conversationId = safeText(body.conversationId,50);
         const editFromMessageId = safeText(body.editFromMessageId, 50);
         const maxMsg = num(env.MAX_MESSAGE_CHARS, 600000);
@@ -2777,7 +2782,7 @@ export default {
           userText, historyContent, receipts: shownReceipts, persist,
           capTok: answerMode === "explain" ? 6000 : 0,
           ...(() => {
-            if (answerMode === "explain" || body.mode !== "code" || env.AGENT_MODE === "0") return {};
+            if (slideMode || answerMode === "explain" || body.mode !== "code" || env.AGENT_MODE === "0") return {};
             const ed = editorCode && !/^;; Vùng code AutoLISP/.test(editorCode.trim()) ? editorCode : "";
             if (ed && /\(\s*defun/i.test(ed)) return { agentCode: ed, agentName: safeText(body.editorName || "", 120) || "Code đang mở trong Editor" };
             const lf = [...textFiles].reverse().find(f => /\.(lsp|mnl)$/i.test(f.name) && /\(\s*defun/i.test(f.text));
@@ -2800,7 +2805,7 @@ export default {
           ...history,
           ...(Array.isArray(body.finalSheets) && body.finalSheets.length ? [{ role:"system", grp:"dyn", content:"BỘ SHEET ĐÃ CHỐT của người dùng: " + body.finalSheets.slice(0, 30).map((x: any) => "«" + String(x).slice(0, 40) + "»").join(", ") + ". Khi gửi bản hoàn thiện/Excel, CHỈ gửi đúng các sheet này (mỗi sheet là bảng đầy đủ dưới đúng tên đó); không gửi bảng nháp, bảng tóm tắt hay bảng phụ khác, và không dán lại bảng trong phần giải thích. Phần chữ tối đa 3–5 dòng." }] : []),
           ...(lt.latest ? [{ role:"system", grp:"dyn", content:"[SỔ BẢNG — bản MỚI NHẤT của từng bảng trong cuộc trò chuyện (" + lt.book.length + " bảng)]\n" + lt.latest.slice(0, 60000) + "\n\n" + LATEST_RULES }] : []),
-          ...(answerMode === "explain" ? [{ role:"system", grp:"dyn", content:EXPLAIN_RULES }] : (body.mode === "code" ? [{ role:"system", grp:"dyn", content:CODE_RULES }] : [])),
+          ...(slideMode ? [{ role:"system", grp:"dyn", content:SLIDE_RULES }] : answerMode === "explain" ? [{ role:"system", grp:"dyn", content:EXPLAIN_RULES }] : (body.mode === "code" ? [{ role:"system", grp:"dyn", content:CODE_RULES }] : [])),
           ...(images.length ? [{ role:"system", grp:"dyn", content:IMAGE_MEMORY_RULES }] : []),
           ...(autoSwitchNote ? [{ role:"system", grp:"dyn", content:autoSwitchNote }] : []),
           ...(droppedImages ? [{ role:"system", grp:"dyn", content:"Lưu ý: model GLM này chỉ đọc văn bản, người dùng có gửi kèm ảnh nhưng hệ thống không chuyển ảnh sang được. Hãy nói ngắn gọn rằng bạn không xem được ảnh và đề nghị đổi sang model có khả năng nhìn ảnh (Claude, ChatGPT, Qwen-VL) hoặc gõ lại nội dung ảnh." }] : []),
