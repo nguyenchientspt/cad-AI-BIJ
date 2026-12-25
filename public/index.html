@@ -134,6 +134,13 @@ function fixSvg(s){s=String(s||'').trim();if(!/^<svg[\s>]/i.test(s)){const i=s.s
 function svgToPng(svg,maxW=1800){return new Promise((res,rej)=>{const im=new Image();im.onload=()=>{let w=im.naturalWidth||960,h=im.naturalHeight||540;const k=Math.min(4,maxW/w);const c=document.createElement('canvas');c.width=Math.round(w*k);c.height=Math.round(h*k);const g=c.getContext('2d');g.drawImage(im,0,0,c.width,c.height);c.toBlob(b=>b?b.arrayBuffer().then(a=>res({data:new Uint8Array(a),ext:'png',w:c.width,h:c.height})):rej(Error('PNG lỗi')),'image/png')};im.onerror=()=>rej(Error('SVG lỗi, không vẽ được'));im.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg)})}
 async function loadImg(src){let url=src;if(!/^(https?:|data:|blob:|\/)/i.test(src)){const nm=src.replace(/^attach:/i,'').trim().toLowerCase();const im=[...document.querySelectorAll('#messages img')].find(x=>(x.alt||'').toLowerCase()===nm||(x.title||'').toLowerCase().includes(nm));if(!im)throw Error('không thấy ảnh "'+src+'" trong chat');url=im.src}
 const r=await fetch(url);if(!r.ok)throw Error('không tải được ảnh');const b=await r.blob();const bm=await createImageBitmap(b);const w=bm.width,h=bm.height;let ext=/png/.test(b.type)?'png':/jpe?g/.test(b.type)?'jpeg':'';let data;if(ext&&w<=2400)data=new Uint8Array(await b.arrayBuffer());else{const k=Math.min(1,2000/w);const c=document.createElement('canvas');c.width=Math.round(w*k);c.height=Math.round(h*k);c.getContext('2d').drawImage(bm,0,0,c.width,c.height);data=new Uint8Array(await (await new Promise(r2=>c.toBlob(r2,'image/jpeg',.88))).arrayBuffer());ext='jpeg'}return{data,ext,w,h}}
+/* v4.4.3: bỏ lời chat (chào, xin lỗi, "bấm nút để tải"…) khỏi file Word/PowerPoint — chỉ giữ nội dung */
+function stripChat(text,kind){const L=String(text||'').replace(/\r/g,'').split('\n');const ch=[];let cur=[],fence=false;const push=()=>{if(cur.length){ch.push(cur.join('\n'));cur=[]}};
+for(const l of L){if(/^\s*```/.test(l)){if(!fence){push();fence=true;cur.push(l);continue}cur.push(l);fence=false;push();continue}if(fence){cur.push(l);continue}if(!l.trim()){push();continue}if(/^\s*#{1,6}\s/.test(l)){push();ch.push(l);continue}cur.push(l)}push();
+const struct=c=>/^\s*(#{1,6}\s|\||[-*+]\s|\d+[.)]\s|```|!\[)/.test(c);const chat=/(bấm|nhấn|nút|tải về|tải file|📽|📝|📊|\bword\b|\bexcel\b|power ?point|\.pptx|\.docx|\.xlsx|xin lỗi|dưới đây là|sau đây là|nếu (bạn|anh|cần|muốn)|bạn (có thể|muốn|cần|cứ)|mình (có thể|sẽ|đã|soạn|gửi|làm)|nhé|cho mình biết|file `[^`]+`\s*:?\s*$)/i;
+let a=0;while(a<ch.length&&!struct(ch[a])&&(kind==='pptx'?ch[a].length<600:chat.test(ch[a])))a++;
+let b=ch.length;while(b>a&&(/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(ch[b-1])||(!struct(ch[b-1])&&chat.test(ch[b-1])&&ch[b-1].length<500)))b--;
+let out=ch.slice(a,b);if(kind==='pptx')out=out.filter(c=>struct(c)||!/(bấm|nhấn)[^\n]{0,30}(📽|power ?point|nút)/i.test(c));return out.join('\n\n')||String(text||'')}
 /* v4.4.1: tìm dàn slide trong câu trả lời — kể cả khi AI gói trong khối ```txt/```md hoặc viết "Slide 1: ..." */
 function slideSrc(content){const nh=t=>blocks(t).out.filter(b=>b.t==='h').length;const norm=t=>t.replace(/^\s*(?:#{1,3}\s*)?(?:\*\*)?\s*slide\s*(\d+)\s*(?:\*\*)?\s*[:：.\-–—]\s*(?:\*\*)?(.+?)(?:\*\*)?\s*$/gim,(m,n,t2)=>'## '+t2.trim()).replace(/^\s*(?:\*\*)?\s*slide\s*(\d+)\s*(?:\*\*)?\s*$/gim,'## Slide $1');
 let t=norm(String(content||''));if(nh(t)>=2)return t;
@@ -148,6 +155,9 @@ if(b.t==='p'&&(mi=/^\s*!\[([^\]]*)\]\(\s*<?([^)>]+?)>?\s*\)\s*$/.exec(b.s)))cur.
 else if(b.t==='p'){if(cur.kind==='title'&&!cur.sub)cur.sub=plain(b.s);else cur.items.push({k:'p',s:b.s})}else if(b.t==='li'||b.t==='oli')cur.items.push({k:'li',s:b.s,num:b.t==='oli'});else if(b.t==='tbl')cur.items.push({k:'tbl',rows:b.rows});
 else if(b.t==='code'){const lg=(b.lang||'').toLowerCase();if(lg==='svg'||/^\s*<svg[\s>]/i.test(b.s))cur.items.push({k:'vis',src:'svg',svg:b.s});else if(lg==='chart'||/^\s*\{[\s\S]*"(labels|series)"/.test(b.s))cur.items.push({k:'vis',src:'chart',spec:b.s});else cur.items.push({k:'code',s:b.s})}}
 if(!slides.length)newS('Trình bày','title');
+if(slides[0].kind!=='title'&&slides.length>1&&!slides[0].items.some(i=>i.k==='li'||i.k==='tbl'||i.k==='vis'))slides[0].kind='title';
+if(slides[0].kind==='title'&&slides[1]&&plain(slides[1].t).toLowerCase()===slides[0].t.toLowerCase()&&!slides[1].items.some(i=>i.k==='li'||i.k==='tbl'||i.k==='vis')){const ps=slides[1].items.filter(i=>i.k==='p').map(i=>plain(i.s));if(ps.length&&!slides[0].sub)slides[0].sub=ps.shift();slides[0].items=slides[0].items.concat(ps.map(x=>({k:'p',s:x})));slides.splice(1,1)}
+if(slides[0].kind==='title'){const tp=slides[0].items.filter(i=>i.k==='p');if(!slides[0].sub&&tp.length){slides[0].sub=plain(tp[0].s);slides[0].items=slides[0].items.filter(i=>i!==tp[0])}}
 /* dựng ảnh */
 const media=[];for(const s of slides)for(const it of s.items)if(it.k==='vis'){try{let r;if(it.src==='svg')r=await svgToPng(fixSvg(it.svg));else if(it.src==='chart')r=await svgToPng(chartSvg(it.spec));else r=await loadImg(it.url);media.push(r);it.m=media.length;it.r=r}catch(e){it.k='p';it.s='['+(it.cap||'hình')+': '+e.message+']';warn.push(e.message)}}
 /* tách slide dài (chữ), slide có hình thì giữ nguyên */
@@ -218,7 +228,7 @@ return zip([['[Content_Types].xml','<?xml version="1.0" encoding="UTF-8" standal
 const fname=(text,ext)=>{const t=(blocks(text).title||'CAD_AI').replace(/[\\\/:*?"<>|]+/g,' ').replace(/\s+/g,'_').slice(0,50);const d=new Date();const p=n=>String(n).padStart(2,'0');return t+'_'+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'_'+p(d.getHours())+p(d.getMinutes())+'.'+ext};
 const save=(blob,name,mime)=>{const b=new Blob([blob],{type:mime});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),4000)};
 const MIME={pptx:'application/vnd.openxmlformats-officedocument.presentationml.presentation',xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'};
-function download(kind,content){try{if(kind==='pptx'){toast('Đang dựng slide (vẽ hình, biểu đồ)…');pptx(content).then(b=>{save(b,fname(content,'pptx'),MIME.pptx);toast('Đã tạo PowerPoint '+b.count+' slide'+(b.warn.length?' · ⚠ '+b.warn.length+' hình lỗi: '+b.warn[0]:''))}).catch(e=>toast('Không tạo được PowerPoint: '+e.message));return}const tb=tables(content);if(kind==='xlsx')save(xlsx(tb),fname(content,'xlsx'),MIME.xlsx);else save(docx(content),fname(content,'docx'),MIME.docx);toast(kind==='xlsx'?'Đã tạo file Excel':'Đã tạo file Word')}catch(e){toast('Không tạo được file: '+e.message)}}
+function download(kind,content){try{if(kind==='pptx'){toast('Đang dựng slide (vẽ hình, biểu đồ)…');pptx(stripChat(content,'pptx')).then(b=>{save(b,fname(content,'pptx'),MIME.pptx);toast('Đã tạo PowerPoint '+b.count+' slide'+(b.warn.length?' · ⚠ '+b.warn.length+' hình lỗi: '+b.warn[0]:''))}).catch(e=>toast('Không tạo được PowerPoint: '+e.message));return}const tb=tables(content);if(kind==='xlsx')save(xlsx(tb),fname(content,'xlsx'),MIME.xlsx);else save(docx(stripChat(content,'docx')),fname(content,'docx'),MIME.docx);toast(kind==='xlsx'?'Đã tạo file Excel':'Đã tạo file Word')}catch(e){toast('Không tạo được file: '+e.message)}}
 /* Tính công thức để xem trước (Excel thật sẽ tự tính lại khi mở file) */
 function evalSheet(rows){const R=rows.length,vals=rows.map((r,ri)=>r.map(c=>{const t=plain(c);if(ri&&/^=[A-Za-z0-9$(+\-]/.test(t))return{f:t.slice(1).replace(/;/g,',')};const n=ri?num(c):null;return n?{v:n.v,pct:n.pct}:{v:t}}));const memo={},busy={};
 const cidx=s=>{let n=0;for(const ch of s.toUpperCase())n=n*26+ch.charCodeAt(0)-64;return n-1};
@@ -232,7 +242,7 @@ if(/[;{}\[\]`\\]|=>|\bnew\b|\bthis\b|\bwindow\b/.test(js.replace(/\[G\([^\]]*\]/
 return Function('G','F','return ('+js+')')(get,F)}
 return vals.map((r,ri)=>r.map((cell,ci)=>{if(cell.f==null)return cell;try{const v=get(ci,ri);return{v,f:cell.f}}catch(e){return{v:'#?',f:cell.f,err:e.message}}}))}
 const shown=c=>{if(typeof c.v==='number'){if(c.pct)return(c.v*100).toLocaleString('vi-VN',{maximumFractionDigits:2})+'%';return c.v.toLocaleString('vi-VN',{maximumFractionDigits:2})}return c.v==null?'':String(c.v)};
-function preview(kind,content,sheet){const box=document.getElementById('pvw');const body=box.querySelector('.pvb');body.innerHTML='';const tb=tables(content);
+function preview(kind,content,sheet){if(kind==='docx')content=stripChat(content,'docx');const box=document.getElementById('pvw');const body=box.querySelector('.pvb');body.innerHTML='';const tb=tables(content);
 box.querySelector('.pvt').textContent=(kind==='xlsx'?'📊 Xem trước Excel · ':'📝 Xem trước Word · ')+fname(content,kind);
 const dl=box.querySelector('.pvdl');dl.textContent='⬇ Tải .'+kind;dl.onclick=()=>download(kind,content);
 if(kind==='xlsx'){const tabs=document.createElement('div');tabs.className='pvtabs';const host=document.createElement('div');host.className='pvsheet';
@@ -598,7 +608,7 @@ $('sideHide').onclick=()=>setLY({hideSide:true});$('hideCode').onclick=()=>setLY
 $('btnShowCode').onclick=()=>setLY({hideCode:!LY.hideCode});
 $('btnFocus').onclick=()=>{const on=!(LY.hideSide&&LY.hideCode);setLY({hideSide:on,hideCode:on})};
 applyLayout();
-const UI_VER='4.4.2';
+const UI_VER='4.4.3';
 async function checkVer(){const el=$('verStatus');try{const d=await api('/api/health');if(d.version===UI_VER){el.textContent='Phiên bản '+UI_VER+' · lịch sử D1, tệp Dropbox ✓';el.style.color='#65d6a2'}else{el.textContent='⚠ Giao diện '+UI_VER+' nhưng máy chủ'+(d.version?' là '+d.version:' CHƯA cập nhật');el.style.color='#ffb86b'}}catch{el.textContent='⚠ Chưa kết nối được máy chủ';el.style.color='#ffb86b'}}
 initProviders();loadUsage();checkVer();
 loadHistory().catch(e=>toast('Chưa kết nối server: '+e.message));
